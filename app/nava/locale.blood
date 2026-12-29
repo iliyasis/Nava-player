@@ -1,0 +1,19 @@
+/// Picking the interface language: explicit environment override, then Windows' own locale.
+namespace nava
+
+/// The small C helper in `win/locale.c` reads the Windows UI language and user locale.
+pub extern service NativeLocale {
+    fn is_persian() -> i32 = "nv_locale_is_persian"
+}
+
+/// Language chosen by `NAVA_LANG`, `LC_ALL`, `LC_MESSAGES` or `LANG`, in that order; when none
+/// is set, the Windows user locale decides (Persian for Persian, English otherwise).
+pub fn detect_lang() -> Lang needs { std.sys.Env, NativeLocale } {
+    let tags = [env_tag("NAVA_LANG"), env_tag("LC_ALL"), env_tag("LC_MESSAGES"), env_tag("LANG")]
+    if first_tag(tags) is .Some(l) { return l }
+    if NativeLocale.is_persian() != 0 { .Fa } else { .En }
+}
+
+fn env_tag(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name) ?? ""
+}

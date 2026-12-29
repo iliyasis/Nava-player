@@ -6,8 +6,9 @@ The repository also still contains the earlier Bloodify app (app/bloodify) for r
 - vorbis/NOTICE           written from Xiph.Org's specification; what was read beside it
 - app/bloodify/NOTICE     the two typefaces, SIL Open Font License 1.1; the licences lie in app/bloodify/fonts/
 
-What Nava itself is built from in the foundation branch:
+What Nava itself is built from so far:
 
 - licenses/Blood-*        Blood 0.0.23, whose standard library, window toolkit (ui, ui.app) and bsqlite package are built in, MIT, and the works that Blood itself is made from
+- app/nava/fonts/         Vazirmatn, the bundled English and Persian typeface, SIL Open Font License 1.1; the licence is app/nava/fonts/Vazirmatn-OFL.txt
 
 Later branches add their own notices here and beside what they use. The package carries these texts in out/Nava/NOTICES.txt.

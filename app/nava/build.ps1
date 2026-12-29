@@ -43,9 +43,14 @@ if (Test-Path $icoPath) {
     Copy-Item $icoPath $new
 }
 
+# Vazirmatn travels beside the program so both languages draw with the same bundled face.
+$fontDst = "$new\fonts"
+New-Item -ItemType Directory -Force $fontDst | Out-Null
+Get-ChildItem 'app\nava\fonts' -File | Where-Object { $_.Extension -in '.ttf', '.txt' } | Copy-Item -Destination $fontDst
+
 $utf8 = New-Object Text.UTF8Encoding $false
 $all = ''
-foreach ($f in @('NOTICE', 'LICENSE', 'licenses\Blood-LICENSE.txt', 'licenses\Blood-THIRD-PARTY-NOTICES.md', 'licenses\Blood-UNICODE-LICENSE.txt')) {
+foreach ($f in @('NOTICE', 'LICENSE', 'licenses\Blood-LICENSE.txt', 'licenses\Blood-THIRD-PARTY-NOTICES.md', 'licenses\Blood-UNICODE-LICENSE.txt', 'app\nava\fonts\Vazirmatn-OFL.txt')) {
     if (Test-Path $f) { $all += "`n`n======== $f ========`n`n" + [IO.File]::ReadAllText((Resolve-Path $f).Path) }
 }
 [IO.File]::WriteAllText("$PWD\$new\NOTICES.txt", $all.TrimStart(), $utf8)

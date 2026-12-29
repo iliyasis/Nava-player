@@ -1,0 +1,280 @@
+/// Every word the window says, in English and Persian, and the pure language rules.
+///
+/// The model keeps a `Lang`; `draw` asks it for each `Key`. Nothing here reads a file, the
+/// environment or the operating system. Right-to-left layout and text shaping follow from
+/// `Lang.direction()` and `Lang.rtl()`.
+namespace nava
+
+/// The two languages Nava speaks. English is left-to-right; Persian is right-to-left.
+@derive(Copy, Eq)
+pub enum Lang {
+    En
+    Fa
+}
+
+/// Every piece of fixed interface text. Dynamic values (versions, counts, paths) are joined
+/// around these in `draw`.
+@derive(Copy, Eq)
+pub enum Key {
+    BrandMain
+    BrandAlt
+    BrandTagline
+    Version
+    SectionLibrary
+    SectionWork
+    PageHome
+    PageLibrary
+    PagePlaylists
+    PageInbox
+    PageDownloads
+    PageSettings
+    NoteHome
+    NoteLibrary
+    NotePlaylists
+    NoteInbox
+    NoteDownloads
+    NoteSettings
+    NotBuiltYet
+    GateTitle
+    GateSub
+    Checking
+    Ready
+    NeedsAttention
+    GateWait
+    FactEngine
+    FactFts
+    FactTrack
+    FactResult
+    FtsWorking
+    FtsMissing
+    DetailReady
+    Kicker
+    HeroTitle
+    HeroBody
+    NextTag
+    ThenTag
+    NextCatalogTitle
+    NextCatalogBody
+    NextEditsTitle
+    NextEditsBody
+    OfflineFirst
+    NoTelemetry
+    FootNote
+    Quit
+    LangTitle
+    LangNote
+}
+
+pub fn Lang.code(l: Lang) -> str {
+    match l {
+        .En => "en"
+        .Fa => "fa"
+    }
+}
+
+pub fn Lang.from_code(code: str) -> Option<Lang> {
+    if code == "en" { .Some(.En) } else if code == "fa" { .Some(.Fa) } else { .None }
+}
+
+/// The other language, for a one-click switch.
+pub fn Lang.other(l: Lang) -> Lang {
+    match l {
+        .En => .Fa
+        .Fa => .En
+    }
+}
+
+/// A language's own name, so each stays findable from the other.
+pub fn Lang.name(l: Lang) -> str {
+    match l {
+        .En => "English"
+        .Fa => "فارسی"
+    }
+}
+
+pub fn Lang.rtl(l: Lang) -> bool { l is .Fa }
+
+pub fn Lang.direction(l: Lang) -> ui.Direction {
+    match l {
+        .En => .LeftToRight
+        .Fa => .RightToLeft
+    }
+}
+
+/// True when `tag` is a locale tag for Persian (`fa`, `fa-IR`, `fa_IR.UTF-8`, ...).
+pub fn is_persian_tag(tag: str) -> bool {
+    let t = std.text.lower(std.text.trim(tag))
+    if t.is_empty() { return false }
+    t == "fa" || t.starts_with("fa-") || t.starts_with("fa_") || t.starts_with("fa.")
+}
+
+/// Pure locale-tag detection: a Persian tag selects Persian, anything else English.
+pub fn from_tag(tag: str) -> Lang {
+    if is_persian_tag(tag) { .Fa } else { .En }
+}
+
+/// The first non-empty tag in precedence order decides the language.
+pub fn first_tag(tags: [str; 4]) -> Option<Lang> {
+    for tag in tags {
+        if !tag.is_empty() { return .Some(from_tag(tag)) }
+    }
+    .None
+}
+
+fn en(k: Key) -> str {
+    match k {
+        .BrandMain => "Nava"
+        .BrandAlt => "نوا"
+        .BrandTagline => "Music, kept close."
+        .Version => "v0.1.0-dev"
+        .SectionLibrary => "LIBRARY"
+        .SectionWork => "WORK"
+        .PageHome => "Home"
+        .PageLibrary => "Library"
+        .PagePlaylists => "Playlists"
+        .PageInbox => "Inbox"
+        .PageDownloads => "Downloads"
+        .PageSettings => "Settings"
+        .NoteHome => "Your music, on your machine. No account, no telemetry, no network required."
+        .NoteLibrary => "Artists, albums, genres, years, labels, composers, formats and folders will be browsed from the local catalog."
+        .NotePlaylists => "Hand-built and rule-based playlists, with edits that show at once and can be undone."
+        .NoteInbox => "Files and folders dropped here are identified, checked for doubt, and only then filed."
+        .NoteDownloads => "Optional searches and downloads from sources you choose. Nothing is fetched automatically."
+        .NoteSettings => "Language, folders, audio, visualizers and online services. All optional; the player works without them."
+        .NotBuiltYet => "Not built yet. More of this page arrives in later steps."
+        .GateTitle => "Catalog gate"
+        .GateSub => "SQLite through pure-Blood bsqlite, with FTS5, on this machine."
+        .Checking => "Checking..."
+        .Ready => "Ready"
+        .NeedsAttention => "Needs attention"
+        .GateWait => "The library thread is running a throwaway database in your Nava folder."
+        .FactEngine => "Engine"
+        .FactFts => "Full-text index"
+        .FactTrack => "Probe track found"
+        .FactResult => "Result"
+        .FtsWorking => "FTS5 working"
+        .FtsMissing => "Not available"
+        .DetailReady => "SQLite and FTS5 are ready"
+        .Kicker => "LOCAL-FIRST MUSIC PLAYER"
+        .HeroTitle => "Your music, on your machine."
+        .HeroBody => "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer."
+        .NextTag => "NEXT"
+        .ThenTag => "THEN"
+        .NextCatalogTitle => "Catalog and browsing"
+        .NextCatalogBody => "Tracks, albums, artists, genres, labels, folders and formats, served in pages from the library thread."
+        .NextEditsTitle => "Playlists and edits"
+        .NextEditsBody => "Hand-built playlists, edits that show at once, and undo and redo."
+        .OfflineFirst => "Offline first"
+        .NoTelemetry => "No telemetry"
+        .FootNote => "Catalog is checked when Nava starts; it never blocks the window."
+        .Quit => "Quit"
+        .LangTitle => "Language"
+        .LangNote => "Choose the language of the interface. Persian uses a right-to-left layout."
+    }
+}
+
+fn fa(k: Key) -> str {
+    match k {
+        .BrandMain => "نوا"
+        .BrandAlt => "Nava"
+        .BrandTagline => "موسیقی، نزدیک به تو."
+        .Version => "نسخهٔ 0.1.0 آزمایشی"
+        .SectionLibrary => "کتابخانه"
+        .SectionWork => "کارها"
+        .PageHome => "خانه"
+        .PageLibrary => "کتابخانه"
+        .PagePlaylists => "پلی‌لیست‌ها"
+        .PageInbox => "صندوق ورودی"
+        .PageDownloads => "دانلودها"
+        .PageSettings => "تنظیمات"
+        .NoteHome => "موسیقی‌ات، روی دستگاه خودت. بدون حساب کاربری، بدون ردیابی، بدون نیاز به شبکه."
+        .NoteLibrary => "هنرمندان، آلبوم‌ها، سبک‌ها، سال‌ها، ناشران، آهنگسازان، قالب‌ها و پوشه‌ها از کاتالوگ محلی مرور می‌شوند."
+        .NotePlaylists => "پلی‌لیست‌های دست‌ساز و قاعده‌محور، با ویرایش‌های فوری و قابل بازگشت."
+        .NoteInbox => "فایل‌ها و پوشه‌هایی که اینجا رها شوند شناسایی، بررسی و تنها در صورت اطمینان بایگانی می‌شوند."
+        .NoteDownloads => "جست‌وجو و دانلود اختیاری از منابع انتخابی شما. هیچ چیزی خودکار دریافت نمی‌شود."
+        .NoteSettings => "زبان، پوشه‌ها، صدا، مصورسازی‌ها و سرویس‌های آنلاین. همه اختیاری‌اند؛ پخش‌کننده بدون آن‌ها هم کار می‌کند."
+        .NotBuiltYet => "هنوز ساخته نشده است. بخش‌های بیشتری از این صفحه در گام‌های بعدی می‌آید."
+        .GateTitle => "دروازهٔ کاتالوگ"
+        .GateSub => "SQLite از طریق bsqlite نوشته‌شده به Blood، همراه FTS5، روی همین دستگاه."
+        .Checking => "در حال بررسی..."
+        .Ready => "آماده"
+        .NeedsAttention => "نیازمند بررسی"
+        .GateWait => "رشتهٔ کتابخانه یک پایگاه‌دادهٔ آزمایشی در پوشهٔ Nava اجرا می‌کند."
+        .FactEngine => "موتور"
+        .FactFts => "نمایهٔ متن کامل"
+        .FactTrack => "آهنگ آزمایشی"
+        .FactResult => "نتیجه"
+        .FtsWorking => "FTS5 فعال است"
+        .FtsMissing => "در دسترس نیست"
+        .DetailReady => "SQLite و FTS5 آماده‌اند"
+        .Kicker => "پخش‌کنندهٔ موسیقی آفلاین‌محور"
+        .HeroTitle => "موسیقی شما، روی دستگاه شما."
+        .HeroBody => "نوا با زبان Blood و همان معماری پنج‌رشته‌ای Bloodify بازنویسی می‌شود: پنجره‌ای که هرگز منتظر نمی‌ماند، رشته‌ای که مالک کاتالوگ است، پخش‌کننده، کارگرها و مصورساز."
+        .NextTag => "بعدی"
+        .ThenTag => "سپس"
+        .NextCatalogTitle => "کاتالوگ و مرور"
+        .NextCatalogBody => "آهنگ‌ها، آلبوم‌ها، هنرمندان، سبک‌ها، ناشران، پوشه‌ها و قالب‌ها، صفحه‌به‌صفحه از رشتهٔ کتابخانه."
+        .NextEditsTitle => "پلی‌لیست‌ها و ویرایش‌ها"
+        .NextEditsBody => "پلی‌لیست‌های دست‌ساز، ویرایش‌های فوری و بازگشت و ازنو."
+        .OfflineFirst => "اول آفلاین"
+        .NoTelemetry => "بدون ردیابی"
+        .FootNote => "کاتالوگ هنگام شروع نوا بررسی می‌شود؛ هرگز پنجره را متوقف نمی‌کند."
+        .Quit => "خروج"
+        .LangTitle => "زبان"
+        .LangNote => "زبان رابط کاربری را انتخاب کنید. فارسی با چیدمان راست‌به‌چپ نمایش داده می‌شود."
+    }
+}
+
+/// The text for `k` in `l`, in logical order. `draw` turns it into visual order when needed.
+pub fn Lang.text(l: Lang, k: Key) -> str {
+    match l {
+        .En => en(k)
+        .Fa => fa(k)
+    }
+}
+
+test "every key has text in both languages" {
+    for k in [
+        Key.BrandMain, Key.BrandAlt, Key.BrandTagline, Key.Version,
+        Key.SectionLibrary, Key.SectionWork,
+        Key.PageHome, Key.PageLibrary, Key.PagePlaylists, Key.PageInbox, Key.PageDownloads, Key.PageSettings,
+        Key.NoteHome, Key.NoteLibrary, Key.NotePlaylists, Key.NoteInbox, Key.NoteDownloads, Key.NoteSettings,
+        Key.NotBuiltYet, Key.GateTitle, Key.GateSub, Key.Checking, Key.Ready, Key.NeedsAttention, Key.GateWait,
+        Key.FactEngine, Key.FactFts, Key.FactTrack, Key.FactResult, Key.FtsWorking, Key.FtsMissing, Key.DetailReady,
+        Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.NextTag, Key.ThenTag,
+        Key.NextCatalogTitle, Key.NextCatalogBody, Key.NextEditsTitle, Key.NextEditsBody,
+        Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
+    ] {
+        assert !Lang.En.text(k).is_empty()
+        assert !Lang.Fa.text(k).is_empty()
+    }
+    assert Lang.En.text(.BrandMain) == "Nava"
+    assert Lang.Fa.text(.BrandMain) == "نوا"
+}
+
+test "direction and language codes follow the language" {
+    assert Lang.En.rtl() == false && Lang.Fa.rtl() == true
+    assert Lang.En.direction() == .LeftToRight && Lang.Fa.direction() == .RightToLeft
+    assert Lang.En.code() == "en" && Lang.Fa.code() == "fa"
+    assert Lang.from_code("fa") is .Some(.Fa)
+    assert Lang.from_code("fr") is .None
+    assert Lang.En.other() is .Fa && Lang.Fa.other() is .En
+    assert Lang.En.name() == "English" && Lang.Fa.name() == "فارسی"
+}
+
+test "locale tags select Persian only for Persian tags" {
+    assert from_tag("fa") is .Fa
+    assert from_tag("fa-IR") is .Fa
+    assert from_tag("FA_ir.UTF-8") is .Fa
+    assert from_tag("fa.") is .Fa
+    assert from_tag("en-US") is .En
+    assert from_tag("C") is .En
+    assert from_tag("") is .En
+    assert from_tag("fat") is .En
+}
+
+test "environment overrides take the first non-empty tag" {
+    assert first_tag(["", "fa_IR.UTF-8", "en_US", ""]) is .Some(.Fa)
+    assert first_tag(["en", "fa", "", ""]) is .Some(.En)
+    assert first_tag(["", "", "", ""]) is .None
+}

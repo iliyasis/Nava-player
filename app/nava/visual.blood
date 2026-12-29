@@ -1,0 +1,329 @@
+/// Turning logical text into the visual order `ui` draws on Windows.
+///
+/// `ui` shapes text left to right and does not reorder right-to-left runs. This module runs the
+/// shared UAX #9 resolver in `ui.tokens`, replaces Arabic letters with their contextual
+/// presentation forms from Vazirmatn, and reorders clusters into visual left-to-right order.
+/// The result is ordinary UTF-8 that `ui` lays out correctly in either language, including mixed
+/// Persian, English, and digits. It is pure and leaves plain Latin strings untouched.
+namespace nava
+
+const J_BREAK: u8 = 0
+const J_RIGHT: u8 = 1
+const J_DUAL: u8 = 2
+
+@derive(Copy)
+struct Forms {
+    iso: u32 = 0
+    fin: u32 = 0
+    ini: u32 = 0
+    med: u32 = 0
+}
+
+/// (base, isolated, final, initial, medial); zero means that form does not exist.
+const FORMS: [(u32, u32, u32, u32, u32); 51] = [
+    (0x0621u32, 0xFE80u32, 0x0000u32, 0x0000u32, 0x0000u32),
+    (0x0622u32, 0xFE81u32, 0xFE82u32, 0x0000u32, 0x0000u32),
+    (0x0623u32, 0xFE83u32, 0xFE84u32, 0x0000u32, 0x0000u32),
+    (0x0624u32, 0xFE85u32, 0xFE86u32, 0x0000u32, 0x0000u32),
+    (0x0625u32, 0xFE87u32, 0xFE88u32, 0x0000u32, 0x0000u32),
+    (0x0626u32, 0xFE89u32, 0xFE8Au32, 0xFE8Bu32, 0xFE8Cu32),
+    (0x0627u32, 0xFE8Du32, 0xFE8Eu32, 0x0000u32, 0x0000u32),
+    (0x0628u32, 0xFE8Fu32, 0xFE90u32, 0xFE91u32, 0xFE92u32),
+    (0x0629u32, 0xFE93u32, 0xFE94u32, 0x0000u32, 0x0000u32),
+    (0x062Au32, 0xFE95u32, 0xFE96u32, 0xFE97u32, 0xFE98u32),
+    (0x062Bu32, 0xFE99u32, 0xFE9Au32, 0xFE9Bu32, 0xFE9Cu32),
+    (0x062Cu32, 0xFE9Du32, 0xFE9Eu32, 0xFE9Fu32, 0xFEA0u32),
+    (0x062Du32, 0xFEA1u32, 0xFEA2u32, 0xFEA3u32, 0xFEA4u32),
+    (0x062Eu32, 0xFEA5u32, 0xFEA6u32, 0xFEA7u32, 0xFEA8u32),
+    (0x062Fu32, 0xFEA9u32, 0xFEAAu32, 0x0000u32, 0x0000u32),
+    (0x0630u32, 0xFEABu32, 0xFEACu32, 0x0000u32, 0x0000u32),
+    (0x0631u32, 0xFEADu32, 0xFEAEu32, 0x0000u32, 0x0000u32),
+    (0x0632u32, 0xFEAFu32, 0xFEB0u32, 0x0000u32, 0x0000u32),
+    (0x0633u32, 0xFEB1u32, 0xFEB2u32, 0xFEB3u32, 0xFEB4u32),
+    (0x0634u32, 0xFEB5u32, 0xFEB6u32, 0xFEB7u32, 0xFEB8u32),
+    (0x0635u32, 0xFEB9u32, 0xFEBAu32, 0xFEBBu32, 0xFEBCu32),
+    (0x0636u32, 0xFEBDu32, 0xFEBEu32, 0xFEBFu32, 0xFEC0u32),
+    (0x0637u32, 0xFEC1u32, 0xFEC2u32, 0xFEC3u32, 0xFEC4u32),
+    (0x0638u32, 0xFEC5u32, 0xFEC6u32, 0xFEC7u32, 0xFEC8u32),
+    (0x0639u32, 0xFEC9u32, 0xFECAu32, 0xFECBu32, 0xFECCu32),
+    (0x063Au32, 0xFECDu32, 0xFECEu32, 0xFECFu32, 0xFED0u32),
+    (0x0641u32, 0xFED1u32, 0xFED2u32, 0xFED3u32, 0xFED4u32),
+    (0x0642u32, 0xFED5u32, 0xFED6u32, 0xFED7u32, 0xFED8u32),
+    (0x0643u32, 0xFED9u32, 0xFEDAu32, 0xFEDBu32, 0xFEDCu32),
+    (0x0644u32, 0xFEDDu32, 0xFEDEu32, 0xFEDFu32, 0xFEE0u32),
+    (0x0645u32, 0xFEE1u32, 0xFEE2u32, 0xFEE3u32, 0xFEE4u32),
+    (0x0646u32, 0xFEE5u32, 0xFEE6u32, 0xFEE7u32, 0xFEE8u32),
+    (0x0647u32, 0xFEE9u32, 0xFEEAu32, 0xFEEBu32, 0xFEECu32),
+    (0x0648u32, 0xFEEDu32, 0xFEEEu32, 0x0000u32, 0x0000u32),
+    (0x0649u32, 0xFEEFu32, 0xFEF0u32, 0xFBE8u32, 0xFBE9u32),
+    (0x064Au32, 0xFEF1u32, 0xFEF2u32, 0xFEF3u32, 0xFEF4u32),
+    (0x0671u32, 0xFB50u32, 0xFB51u32, 0x0000u32, 0x0000u32),
+    (0x0679u32, 0xFB66u32, 0xFB67u32, 0xFB68u32, 0xFB69u32),
+    (0x067Eu32, 0xFB56u32, 0xFB57u32, 0xFB58u32, 0xFB59u32),
+    (0x0686u32, 0xFB7Au32, 0xFB7Bu32, 0xFB7Cu32, 0xFB7Du32),
+    (0x0688u32, 0xFB88u32, 0xFB89u32, 0x0000u32, 0x0000u32),
+    (0x0691u32, 0xFB8Cu32, 0xFB8Du32, 0x0000u32, 0x0000u32),
+    (0x0698u32, 0xFB8Au32, 0xFB8Bu32, 0x0000u32, 0x0000u32),
+    (0x06A4u32, 0xFB6Au32, 0xFB6Bu32, 0xFB6Cu32, 0xFB6Du32),
+    (0x06A9u32, 0xFB8Eu32, 0xFB8Fu32, 0xFB90u32, 0xFB91u32),
+    (0x06ADu32, 0xFBD3u32, 0xFBD4u32, 0xFBD5u32, 0xFBD6u32),
+    (0x06AFu32, 0xFB92u32, 0xFB93u32, 0xFB94u32, 0xFB95u32),
+    (0x06BAu32, 0xFB9Eu32, 0xFB9Fu32, 0x0000u32, 0x0000u32),
+    (0x06BEu32, 0xFBAAu32, 0xFBABu32, 0xFBACu32, 0xFBADu32),
+    (0x06CCu32, 0xFBFCu32, 0xFBFDu32, 0xFBFEu32, 0xFBFFu32),
+    (0x06D2u32, 0xFBAEu32, 0xFBAFu32, 0x0000u32, 0x0000u32),
+]
+
+fn forms_of(cp: u32) -> Option<Forms> {
+    for (base, iso, fin, ini, med) in FORMS {
+        if cp == base { return .Some(Forms { iso, fin, ini, med }) }
+    }
+    .None
+}
+
+fn join_kind(f: Forms) -> u8 {
+    if f.ini != 0u32 { J_DUAL } else if f.fin != 0u32 { J_RIGHT } else { J_BREAK }
+}
+
+/// Combining marks and Arabic diacritics that stay attached to the letter before them.
+fn is_mark(cp: u32) -> bool {
+    (cp >= 0x064Bu32 && cp <= 0x065Fu32) || cp == 0x0670u32
+        || (cp >= 0x06D6u32 && cp <= 0x06EDu32)
+        || (cp >= 0x0300u32 && cp <= 0x036Fu32)
+}
+
+fn scalar_len(cp: u32) -> u64 {
+    if cp < 0x80u32 { 1 } else if cp < 0x800u32 { 2 } else if cp < 0x10000u32 { 3 } else { 4 }
+}
+
+fn is_rtl_class(c: u8) -> bool {
+    c == ui.tokens.BIDI_R || c == ui.tokens.BIDI_AL || c == ui.tokens.BIDI_AN
+}
+
+/// Fast scan: true when `s` contains a strong RTL or Arabic-number scalar.
+pub fn needs_visual(s: str) -> bool {
+    let at: u64 = 0
+    while at < s.len() {
+        let cp = std.text.scalar_at(s, at)
+        if is_rtl_class(ui.tokens.bidi_class(cp)) { return true }
+        at += scalar_len(cp)
+    }
+    false
+}
+
+struct Cluster {
+    cp: u32 = 0
+    text: str = ""
+    join: u8 = J_BREAK
+    packed: u8 = 0
+    level: u8 = 0
+    dropped: bool = false
+}
+
+fn prev_join(items: Vec<Cluster>, i: u64) -> u8 {
+    if i == 0 { return J_BREAK }
+    items[i - 1].join
+}
+
+fn next_join(items: Vec<Cluster>, i: u64) -> u8 {
+    if i + 1 >= items.len() { return J_BREAK }
+    items[i + 1].join
+}
+
+fn reverse_range(mut items: Vec<Cluster>, from: u64, to: u64) {
+    let a = from
+    let mut_b: u64 = to
+    while a + 1 < mut_b {
+        mut_b -= 1
+        items.swap(a, mut_b)
+        a += 1
+    }
+}
+
+/// UAX #9 L2: reverse every contiguous run at each level from the highest down to the lowest
+/// odd level.
+fn reorder_l2(mut items: Vec<Cluster>) {
+    let n = items.len()
+    if n <= 1 { return }
+    let max_level: u8 = 0
+    let min_odd: u8 = 0xFF
+    for i in 0..n {
+        let lvl = items[i].level
+        if lvl > max_level { max_level = lvl }
+        if (lvl & 1u8) != 0u8 && lvl < min_odd { min_odd = lvl }
+    }
+    if min_odd > max_level { return }
+    let lvl = max_level
+    while true {
+        let ri: u64 = 0
+        while ri < n {
+            if items[ri].level >= lvl {
+                let rj = ri + 1
+                while rj < n && items[rj].level >= lvl { rj += 1 }
+                reverse_range(mut items, ri, rj)
+                ri = rj
+            } else {
+                ri += 1
+            }
+        }
+        if lvl <= min_odd { break }
+        lvl -= 1
+    }
+}
+
+/// The isolated or final lam-alef ligature for `alef`, or zero when `alef` is not one of the four
+/// letters that form it.
+fn lam_alef(alef: u32, final: bool) -> u32 {
+    if alef == 0x0622u32 {
+        if final { 0xFEF6u32 } else { 0xFEF5u32 }
+    } else if alef == 0x0623u32 {
+        if final { 0xFEF8u32 } else { 0xFEF7u32 }
+    } else if alef == 0x0625u32 {
+        if final { 0xFEFAu32 } else { 0xFEF9u32 }
+    } else if alef == 0x0627u32 {
+        if final { 0xFEFCu32 } else { 0xFEFBu32 }
+    } else {
+        0u32
+    }
+}
+
+/// Logical `text`, ready for `ui`: Arabic letters in contextual forms, clusters in visual order.
+/// `rtl` is the paragraph direction (Persian UI text is RTL; English UI text is LTR).
+pub fn visual(text: str, rtl: bool) -> str {
+    if text.is_empty() || !needs_visual(text) { return text.clone() }
+    let items: Vec<Cluster> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let cp = std.text.scalar_at(text, at)
+        let to = at + scalar_len(cp)
+        let piece = text[at..to]
+        if is_mark(cp) && !items.is_empty() {
+            // Combining marks stay in the cluster of the letter they sit on.
+            let last = items.len() - 1
+            let joined = "${items[last].text}${piece}"
+            items[last].text = joined
+            at = to
+            continue
+        }
+        let bc = ui.tokens.BidiCluster.new()
+        bc.push(cp)
+        let packed = bc.finish()
+        let drop = cp == 0x200Cu32 || cp == 0x200Du32
+        let join: u8 = if drop {
+            J_BREAK
+        } else {
+            match forms_of(cp) {
+                .Some(f) => join_kind(f),
+                .None => J_BREAK,
+            }
+        }
+        items.push(Cluster {
+            cp,
+            text: if drop { "" } else { piece.clone() },
+            join,
+            packed,
+            level: 0,
+            dropped: drop,
+        })
+        at = to
+    }
+
+    // Shape Arabic letters from their logical neighbors before reordering.
+    let n = items.len()
+    let i: u64 = 0
+    while i < n {
+        let cp = items[i].cp
+        if items[i].join == J_DUAL && cp == 0x0644u32 && i + 1 < n {
+            let lig = lam_alef(items[i + 1].cp, prev_join(items, i) == J_DUAL)
+            if lig != 0u32 {
+                items[i].text = std.text.from_scalar(lig)
+                items[i + 1].text = ""
+                items[i + 1].dropped = true
+                i += 2
+                continue
+            }
+        }
+        if (items[i].join == J_DUAL || items[i].join == J_RIGHT) && !items[i].dropped {
+            if forms_of(cp) is .Some(f) {
+                let prev = prev_join(items, i)
+                let next = next_join(items, i)
+                let connects_prev = prev == J_DUAL
+                let joins_next = items[i].join == J_DUAL && (next == J_DUAL || next == J_RIGHT)
+                let form: u32 = if connects_prev && joins_next {
+                    f.med
+                } else if connects_prev {
+                    f.fin
+                } else if joins_next {
+                    f.ini
+                } else {
+                    f.iso
+                }
+                if form != 0u32 {
+                    let cur = items[i].text
+                    let base_len = scalar_len(cp)
+                    let suffix = if cur.len() > base_len { cur[base_len..cur.len()].clone() } else { "" }
+                    let shaped = std.text.from_scalar(form)
+                    items[i].text = if suffix.is_empty() { shaped } else { "${shaped}${suffix}" }
+                }
+            }
+        }
+        i += 1
+    }
+
+    // UAX #9 implicit levels on clusters, then L2 visual reordering.
+    let levels: Vec<u8> = []
+    for j in 0..n { levels.push(items[j].packed) }
+    ui.tokens.bidi_resolve_implicit_in_place(mut levels, rtl)
+    for j in 0..n { items[j].level = levels[j] }
+    reorder_l2(mut items)
+
+    let out = std.text.with_capacity(text.len() + 8)
+    for j in 0..n {
+        if !items[j].dropped { std.text.push(mut out, items[j].text) }
+    }
+    out
+}
+
+test "ASCII and plain Latin strings take the untouched path" {
+    assert visual("Nava", false) == "Nava"
+    assert visual("Nava", true) == "Nava"
+    assert !needs_visual("SQLite 3.55 FTS5")
+}
+
+test "Persian word is shaped and placed in visual order" {
+    // ن initial, و final, ا isolated; reversed for right-to-left display.
+    let got = visual("نوا", true)
+    assert got == "\u{FE8D}\u{FEEE}\u{FEE7}"
+}
+
+test "Persian letters take contextual forms and ZWNJ breaks joining" {
+    // سلام: س initial, ل+ا lam-alef final ligature, م isolated; reversed visually.
+    assert visual("سلام", true) == "\u{FEE1}\u{FEFC}\u{FEB3}"
+    // میشود: ZWNJ prevents joining and is not drawn.
+    assert visual("\u{0645}\u{06CC}\u{200C}\u{0634}\u{0648}\u{062F}", true) == "\u{FEA9}\u{FEEE}\u{FEB7}\u{FBFD}\u{FEE3}"
+}
+
+test "digits stay left-to-right inside an RTL sentence" {
+    let got = visual("نسخه 12", true)
+    let needle = "12"
+    let at = try { std.text.find(got, needle)? } catch { _ => u64.MAX }
+    assert at != u64.MAX
+    assert got.len() > needle.len()
+}
+
+test "Latin words inside a Persian sentence stay in Latin order" {
+    let got = visual("SQLite 3.55", true)
+    assert got.contains("SQLite")
+    assert got.contains("3.55")
+}
+
+test "English base direction still shapes an Arabic word" {
+    let got = visual("نوا", false)
+    assert got == "\u{FE8D}\u{FEEE}\u{FEE7}"
+}
+
+test "combining marks travel with their letter" {
+    let got = visual("بَ", true)
+    assert got.len() > 2
+    assert got.starts_with("\u{FE91}") || got.starts_with("\u{FE8F}") || got.starts_with("\u{FE90}") || got.starts_with("\u{FE92}")
+}

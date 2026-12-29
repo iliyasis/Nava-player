@@ -1,0 +1,56 @@
+/// Small preferences kept as JSON in Nava's folder. The window's thread loads and writes them;
+/// `on` stays pure and only changes `State`.
+namespace nava
+
+/// What `settings.json` remembers now; later branches add fields with defaults.
+@derive(std.Json)
+pub struct Saved {
+    pub lang: str = ""
+}
+
+pub fn settings_path(dir: str) -> str { "$dir/settings.json" }
+
+/// Reads `settings.json`; a missing or unreadable file means no saved preferences.
+pub fn load_saved(dir: str) -> Saved needs { std.sys.Fs } {
+    if (try std.sys.Fs.read_text(settings_path(dir))).ok() is .Some(text) {
+        if (try std.json.decode<Saved>(text)).ok() is .Some(saved) { return saved }
+    }
+    Saved {}
+}
+
+/// Writes preferences atomically to `settings.json`.
+pub fn save_saved(dir: str, saved: Saved) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir) ?? {}
+    let _ = std.sys.Fs.write_atomic(settings_path(dir), std.json.encode(saved)) ?? {}
+}
+
+/// The saved language, when one was chosen before.
+pub fn load_lang(dir: str) -> Option<Lang> needs { std.sys.Fs } {
+    let saved = load_saved(dir)
+    if saved.lang.is_empty() { return .None }
+    Lang.from_code(saved.lang)
+}
+
+pub fn save_lang(dir: str, lang: Lang) needs { std.sys.Fs } {
+    save_saved(dir, Saved { lang: Lang.code(lang).clone() })
+}
+
+/// Initial language: the saved choice wins; otherwise English or Persian from the system locale.
+pub fn initial_lang(dir: str) -> Lang needs { std.sys.Fs, std.sys.Env, NativeLocale } {
+    if load_lang(dir) is .Some(l) { return l }
+    detect_lang()
+}
+
+test "language settings round-trip through settings.json in memory" {
+    provide { std.sys.MemFs } {
+        let dir = "/nava-settings-test"
+        assert load_lang(dir) is .None
+        save_lang(dir, .Fa)
+        assert load_lang(dir) is .Some(.Fa)
+        assert load_saved(dir).lang == "fa"
+        save_lang(dir, .En)
+        assert load_lang(dir) is .Some(.En)
+        std.sys.Fs.write_atomic(settings_path(dir), "not json") ?? {}
+        assert load_lang(dir) is .None
+    }
+}
