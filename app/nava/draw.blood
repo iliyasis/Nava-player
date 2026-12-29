@@ -1,0 +1,189 @@
+/// The window, drawn from `State` alone. Text and controls are laid out with `ui`; fonts and
+/// bidi support arrive with the localization step.
+namespace nava
+
+const BG: u32 = 0x090b10
+const SIDE: u32 = 0x0e1118
+const CARD: u32 = 0x131823
+const RAISED: u32 = 0x1a2130
+const HOVER: u32 = 0x202a3c
+const LINE: u32 = 0x242c3d
+const TEXT: u32 = 0xf4f6fb
+const DIM: u32 = 0x9ba6ba
+const FAINT: u32 = 0x6d788d
+const GOLD: u32 = 0xe8b45a
+const TEAL: u32 = 0x5fd3c4
+const RED: u32 = 0xf07178
+const FACE: u8 = 0
+
+fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+fn ts(size: f32, rgb: u32) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, FACE, .Left) }
+}
+
+fn tc(size: f32, rgb: u32) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, FACE, .Center) }
+}
+
+fn tr(size: f32, rgb: u32) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, FACE, .Right) }
+}
+
+fn nav_item(mut v: ui.View<Msg>, key: str, target: Page, label: str, current: Page) {
+    let active = target == current
+    v.col(key, ui.Box {
+        w: .Fill,
+        pad: ui.Insets.xy(14.0, 11.0),
+        style: v.style(ui.Style {
+            bg: .Some(if active { ink(RAISED) } else { ink(SIDE) }),
+            hover_bg: .Some(ink(HOVER)),
+            pressed_bg: .Some(ink(LINE)),
+            radius: 10.0,
+        }),
+    }) { v =>
+        v.on_click(.Go(target))
+        v.text("t", label, v.style(ts(15.0, if active { GOLD } else { TEXT })))
+    }
+}
+
+fn pill(mut v: ui.View<Msg>, key: str, label: str, good: bool) {
+    v.col(key, ui.Box {
+        pad: ui.Insets.xy(10.0, 5.0),
+        style: v.style(ui.Style { bg: .Some(ink(if good { TEAL } else { RED }, 0.14)), radius: 999.0 }),
+    }) { v =>
+        v.text("t", label, v.style(ts(12.0, if good { TEAL } else { RED })))
+    }
+}
+
+fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, good: bool, last: bool) {
+    v.col(key, ui.Box { w: .Fill, gap: 10.0 }) { v =>
+        v.row("r", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
+            v.text("k", label, v.style(ts(14.0, DIM)))
+            v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
+            v.text("v", value, v.style(tr(14.0, if good { TEXT } else { RED })))
+        }
+        if !last {
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink(LINE)) }) })
+        }
+    }
+}
+
+fn gate_card(mut v: ui.View<Msg>, s: State) {
+    v.col("gate", ui.Box { w: .Fill, pad: ui.Insets.all(22.0), gap: 14.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
+        v.row("head", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
+            v.col("titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
+                v.text("t", "Catalog gate", v.style(ts(19.0, TEXT)))
+                v.text("sub", "SQLite through pure-Blood bsqlite, with FTS5, on this machine.", v.style(ts(13.0, DIM)))
+            }
+            if !s.catalog.checked {
+                pill(mut v, "state", "Checking...", false)
+            } else if s.catalog.ok && s.catalog.fts {
+                pill(mut v, "state", "Ready", true)
+            } else {
+                pill(mut v, "state", "Needs attention", false)
+            }
+        }
+        if !s.catalog.checked {
+            v.text("wait", "The library thread is running a throwaway database in your Nava folder.", v.style(ts(14.0, DIM)))
+        } else {
+            fact(mut v, "sqlite", "Engine", if s.catalog.sqlite.is_empty() { "SQLite" } else { "SQLite ${s.catalog.sqlite}" }, s.catalog.ok, false)
+            fact(mut v, "fts", "Full-text index", if s.catalog.fts { "FTS5 working" } else { "Not available" }, s.catalog.fts, false)
+            fact(mut v, "tracks", "Probe track found", "${s.catalog.tracks}", s.catalog.tracks == 1, false)
+            fact(mut v, "detail", "Result", s.catalog.detail, s.catalog.ok && s.catalog.fts, true)
+        }
+    }
+}
+
+fn next_card(mut v: ui.View<Msg>, key: str, title: str, body: str, tag: str) {
+    v.col(key, ui.Box { w: .Fill, pad: ui.Insets.all(18.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 14.0 }) }) { v =>
+        v.text("tag", tag, v.style(ts(11.0, GOLD)))
+        v.text("t", title, v.style(ts(16.0, TEXT)))
+        v.text("b", body, v.style(ts(13.0, DIM)))
+    }
+}
+
+fn body(mut v: ui.View<Msg>, s: State) {
+    match s.page {
+        .Home => {
+            v.col("hero", ui.Box { w: .Fill, pad: ui.Insets.xy(26.0, 24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 18.0 }) }) { v =>
+                v.text("kicker", "LOCAL-FIRST MUSIC PLAYER", v.style(ts(12.0, GOLD)))
+                v.text("title", "Your music, on your machine.", v.style(ts(30.0, TEXT)))
+                v.text("line", "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer.", v.style(ts(14.0, DIM)))
+            }
+            gate_card(mut v, s)
+            v.row("next", ui.Box { w: .Fill, gap: 14.0 }) { v =>
+                next_card(mut v, "n1", "Catalog and browsing", "Tracks, albums, artists, genres, labels, folders and formats, served in pages from the library thread.", "NEXT")
+                next_card(mut v, "n2", "English and Persian", "Both directions, right-to-left included, with a bundled Persian typeface and mirrored layout.", "THEN")
+            }
+        }
+        .Library => {
+            v.col("placeholder", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
+                v.text("tag", "LIBRARY", v.style(ts(12.0, TEAL)))
+                v.text("t", Page.Library.title(), v.style(ts(24.0, TEXT)))
+                v.text("b", Page.Library.note(), v.style(ts(14.0, DIM)))
+                v.text("soon", "Not built yet. The shell and the catalog gate come first.", v.style(ts(13.0, FAINT)))
+            }
+        }
+        .Playlists => placeholder(mut v, s.page, "PLAYLISTS")
+        .Inbox => placeholder(mut v, s.page, "INBOX")
+        .Downloads => placeholder(mut v, s.page, "DOWNLOADS")
+        .Settings => placeholder(mut v, s.page, "SETTINGS")
+    }
+}
+
+fn placeholder(mut v: ui.View<Msg>, page: Page, tag: str) {
+    v.col("placeholder", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
+        v.text("tag", tag, v.style(ts(12.0, TEAL)))
+        v.text("t", page.title(), v.style(ts(24.0, TEXT)))
+        v.text("b", page.note(), v.style(ts(14.0, DIM)))
+        v.text("soon", "Not built yet. The shell and the catalog gate come first.", v.style(ts(13.0, FAINT)))
+    }
+}
+
+pub fn draw(mut v: ui.View<Msg>, s: State) {
+    let root = v.style(ui.Style { bg: .Some(ink(BG)) })
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { v =>
+        // The sidebar.
+        v.col("side", ui.Box { w: .Fixed(264.0), h: .Fill, pad: ui.Insets.xy(18.0, 24.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
+            v.col("brand", ui.Box { w: .Fill, gap: 0.0, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+                v.text("name", "Nava", v.style(ts(36.0, TEXT)))
+                v.text("fa", "نوا", v.style(ts(18.0, GOLD)))
+                v.text("sub", "Music, kept close.", v.style(ts(12.0, FAINT)))
+            }
+            v.space()
+            v.text("sec-lib", "LIBRARY", v.style(ts(11.0, FAINT)))
+            nav_item(mut v, "home", .Home, Page.Home.title(), s.page)
+            nav_item(mut v, "library", .Library, Page.Library.title(), s.page)
+            nav_item(mut v, "playlists", .Playlists, Page.Playlists.title(), s.page)
+            v.space()
+            v.text("sec-work", "WORK", v.style(ts(11.0, FAINT)))
+            nav_item(mut v, "inbox", .Inbox, Page.Inbox.title(), s.page)
+            nav_item(mut v, "downloads", .Downloads, Page.Downloads.title(), s.page)
+            v.space()
+            nav_item(mut v, "settings", .Settings, Page.Settings.title(), s.page)
+            v.text("version", "v0.1.0-dev · foundation", v.style(ts(11.0, FAINT)))
+        }
+        // The page.
+        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 18.0, pad: ui.Insets.xy(34.0, 28.0) }) { v =>
+            v.row("top", ui.Box { w: .Fill, align: .Center }) { v =>
+                v.col("titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
+                    v.text("crumb", "NAVA  /  ${std.text.upper(Page.title(s.page))}", v.style(ts(12.0, GOLD)))
+                    v.text("title", Page.title(s.page), v.style(ts(28.0, TEXT)))
+                }
+                v.row("badges", ui.Box { gap: 8.0, align: .Center }) { v =>
+                    pill(mut v, "offline", "Offline first", true)
+                    pill(mut v, "telemetry", "No telemetry", true)
+                }
+            }
+            v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { v =>
+                body(mut v, s)
+            }
+            v.row("foot", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
+                v.text("l", "Catalog is checked when Nava starts; it never blocks the window.", v.style(ts(12.0, FAINT)))
+                v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
+                v.button("quit", "Quit", .Quit)
+            }
+        }
+    }
+}

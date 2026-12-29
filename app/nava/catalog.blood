@@ -1,0 +1,217 @@
+/// The library's store: SQLite through pure-Blood `bsqlite`, owned by the library thread.
+///
+/// Nothing outside the library thread opens the catalog. The window asks over a channel and
+/// receives pages; it never touches SQL. The schema starts with tracks and their full-text
+/// index; playlists, history, features and downloads grow here in later steps.
+namespace nava
+
+/// The current catalog schema. Migrations are applied in order and recorded in `meta`.
+pub const SCHEMA_VERSION: u64 = 1
+
+/// What a catalog check found: whether writes and FTS5 work on this machine.
+pub struct Probe {
+    pub ok: bool = false
+    pub tracks: u64 = 0
+    pub fts: bool = false
+    pub sqlite: str = ""
+    pub detail: str = ""
+}
+
+/// Version 1: tracks, a full-text index kept in step by triggers, and schema bookkeeping.
+const SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tracks (
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL DEFAULT '',
+    artist TEXT NOT NULL DEFAULT '',
+    album_artist TEXT NOT NULL DEFAULT '',
+    album TEXT NOT NULL DEFAULT '',
+    genre TEXT NOT NULL DEFAULT '',
+    year INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT '',
+    composer TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL DEFAULT '',
+    folder TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    added_ms INTEGER NOT NULL DEFAULT 0,
+    content_hash BLOB NOT NULL DEFAULT x'',
+    favorite INTEGER NOT NULL DEFAULT 0,
+    rating INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+    title, artist, album_artist, album, genre, label, composer,
+    content='tracks', content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN
+    INSERT INTO tracks_fts(rowid, title, artist, album_artist, album, genre, label, composer)
+    VALUES (new.id, new.title, new.artist, new.album_artist, new.album, new.genre, new.label, new.composer);
+END;
+CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
+    INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album_artist, album, genre, label, composer)
+    VALUES ('delete', old.id, old.title, old.artist, old.album_artist, old.album, old.genre, old.label, old.composer);
+END;
+CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
+    INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album_artist, album, genre, label, composer)
+    VALUES ('delete', old.id, old.title, old.artist, old.album_artist, old.album, old.genre, old.label, old.composer);
+    INSERT INTO tracks_fts(rowid, title, artist, album_artist, album, genre, label, composer)
+    VALUES (new.id, new.title, new.artist, new.album_artist, new.album, new.genre, new.label, new.composer);
+END;
+INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1');
+"#;
+
+/// Runs the real engine against a throwaway database in `dir`: create the schema, insert a
+/// track, search it through FTS5, then remove every trace. This is the gate before anything
+/// in Nava depends on `bsqlite` on Windows.
+pub fn probe(dir: str) -> Probe needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir) ?? {}
+    let path = "$dir/catalog.probe.db"
+    remove_probe(path)
+    let got = try { probe_file(path)? } catch { e => Probe { ok: false, detail: "catalog: ${e}" } }
+    remove_probe(path)
+    got
+}
+
+priv fn remove_probe(path: str) needs { std.sys.Fs } {
+    let _ = std.sys.Fs.remove(path) ?? {}
+    let _ = std.sys.Fs.remove("${path}-wal") ?? {}
+    let _ = std.sys.Fs.remove("${path}-shm") ?? {}
+    let _ = std.sys.Fs.remove("${path}-journal") ?? {}
+}
+
+priv fn probe_file(path: str) -> Probe needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_writer(path, "")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec(SCHEMA)?
+    let _ = db.exec_params(
+        "INSERT INTO tracks(path, title, artist, album_artist, album, genre) VALUES(?, ?, ?, ?, ?, ?)",
+        [bsqlite.OwnedVal.text("probe.flac"), bsqlite.OwnedVal.text("Nava"), bsqlite.OwnedVal.text("Nava"), bsqlite.OwnedVal.text("Nava"), bsqlite.OwnedVal.text("Probe"), bsqlite.OwnedVal.text("Test")],
+    )?
+    let found = db.query_params("SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?", [bsqlite.OwnedVal.text("nava")])?
+    let hits = found.len()
+    let tracks = db.query("SELECT count(*) FROM tracks")?
+    let count = found_count(tracks)
+    let versions = db.query("SELECT sqlite_version()")?
+    let version = if versions.cell(0, 0) is .Some(v) {
+        if v.as_str() is .Some(s) { s.clone() } else { "" }
+    } else { "" }
+    Probe {
+        ok: true,
+        tracks: count,
+        fts: hits == 1,
+        sqlite: version,
+        detail: "SQLite and FTS5 are ready".clone(),
+    }
+}
+
+priv fn found_count(rows: bsqlite.RowSet) -> u64 {
+    if rows.cell(0, 0) is .Some(v) {
+        if v.as_i64() is .Some(n) { return std.num.max(n, 0).to_u64() }
+    }
+    0
+}
+
+/// A page of tracks for the window. The window keeps only the rows it shows.
+pub struct TrackRow {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub album_artist: str = ""
+    pub genre: str = ""
+    pub year: u64 = 0
+    pub format: str = ""
+    pub duration_ms: u64 = 0
+    pub path: str = ""
+}
+
+/// What the library thread keeps open for its whole life.
+pub struct Catalog {
+    priv db: bsqlite.Database
+}
+
+/// Opens (or creates) the real catalog in `dir`. Only the library thread calls this.
+pub fn Catalog.open(dir: str) -> Catalog needs { std.sys.Fs } fails { bsqlite.Error } {
+    std.sys.Fs.make_dir_all(dir) ?? {}
+    let db = bsqlite.Database.open_writer("$dir/catalog.db", "")?
+    let done = try { let _ = db.exec(SCHEMA)?; true }
+    if done is .Err(e) { bsqlite.Database.close(move db); fail e }
+    Catalog { db: move db }
+}
+
+pub fn Catalog.close(move c: Catalog) needs { std.sys.Fs } {
+    bsqlite.Database.close(move c.db)
+}
+
+pub fn Catalog.track_count(mut c: Catalog) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = c.db.query("SELECT count(*) FROM tracks")?
+    found_count(rows)
+}
+
+/// Adds a track and keeps FTS in step through the schema's triggers.
+pub fn Catalog.add_track(mut c: Catalog, title: str, artist: str, album: str, path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = c.db.exec_params(
+        "INSERT INTO tracks(path, title, artist, album_artist, album) VALUES(?, ?, ?, ?, ?)",
+        [bsqlite.OwnedVal.text(path), bsqlite.OwnedVal.text(title), bsqlite.OwnedVal.text(artist), bsqlite.OwnedVal.text(artist), bsqlite.OwnedVal.text(album)],
+    )?
+}
+
+/// Full-text search over the catalog. Returns matching track ids, best matches first.
+pub fn Catalog.search(mut c: Catalog, text: str, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = c.db.query_params(
+        "SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ? LIMIT ?",
+        [bsqlite.OwnedVal.text(text), .Int(limit.to_i64())],
+    )?
+    let ids: Vec<u64> = []
+    for row in rows.rows {
+        if row.vals[0].as_i64() is .Some(n) {
+            if n > 0 { ids.push(n.to_u64()) }
+        }
+    }
+    ids
+}
+
+test "catalog writes, searches through FTS5 triggers, updates and deletes" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_memory([], .Exclusive)?
+        let c = Catalog { db: move db }
+        defer Catalog.close(move c)
+        let _ = c.db.exec(SCHEMA)?
+        let _ = c.db.exec("BEGIN")?
+        c.add_track("Nava", "Parisa", "Start", "/music/start.mp3")?
+        c.add_track("Barf", "Kourosh", "Winter", "/music/barf.flac")?
+        let _ = c.db.exec("COMMIT")?
+        assert c.track_count()? == 2
+        assert c.search("nava", 10)? == [1u64]
+        assert c.search("barf", 10)? == [2u64]
+        assert c.search("missing", 10)?.is_empty()
+        let _ = c.db.exec("UPDATE tracks SET title = 'Nava II' WHERE id = 1")?
+        assert c.search("nava", 10)? == [1u64]
+        let _ = c.db.exec("DELETE FROM tracks WHERE id = 2")?
+        assert c.track_count()? == 1
+        assert c.search("barf", 10)?.is_empty()
+    }
+}
+
+test "catalog gate works against the real disk and FTS5" {
+    provide { std.sys.Host } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-catalog-gate-test"
+        for suffix in ["catalog.db", "catalog.db-wal", "catalog.db-shm", "catalog.db-journal"] {
+            let _ = std.sys.Fs.remove("$dir/$suffix") ?? {}
+        }
+        let p = probe(dir.clone())
+        assert p.ok && p.fts && p.tracks == 1
+        assert !p.sqlite.is_empty()
+        let c = Catalog.open(dir.clone())?
+        defer Catalog.close(move c)
+        assert c.track_count()? == 0
+        c.add_track("Nava", "Parisa", "Start", "/music/start.mp3")?
+        assert c.track_count()? == 1
+        assert c.search("nava", 10)? == [1u64]
+    }
+}

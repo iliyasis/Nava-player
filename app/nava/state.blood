@@ -1,0 +1,86 @@
+/// Everything the window shows. `on.blood` changes it, `draw.blood` shows it, and it touches
+/// nothing outside: the window's loop turns its orders into messages for other threads.
+namespace nava
+
+/// A place in the window. The library tree and its shelves grow from here.
+@derive(Copy, Eq)
+pub enum Page {
+    Home
+    Library
+    Playlists
+    Inbox
+    Downloads
+    Settings
+}
+
+/// Whether the catalog gate has run and what it found.
+pub struct CatalogStatus {
+    pub checked: bool = false
+    pub ok: bool = false
+    pub fts: bool = false
+    pub tracks: u64 = 0
+    pub sqlite: str = ""
+    pub detail: str = ""
+}
+
+/// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
+pub struct State {
+    pub page: Page = .Home
+    pub catalog: CatalogStatus = CatalogStatus {}
+}
+
+pub fn Page.title(p: Page) -> str {
+    match p {
+        .Home => "Home"
+        .Library => "Library"
+        .Playlists => "Playlists"
+        .Inbox => "Inbox"
+        .Downloads => "Downloads"
+        .Settings => "Settings"
+    }
+}
+
+pub fn Page.note(p: Page) -> str {
+    match p {
+        .Home => "Your music, on your machine. No account, no telemetry, no network required."
+        .Library => "Artists, albums, genres, years, labels, composers, formats and folders will be browsed from the local catalog."
+        .Playlists => "Hand-built and rule-based playlists, with edits that show at once and can be undone."
+        .Inbox => "Files and folders dropped here are identified, checked for doubt, and only then filed."
+        .Downloads => "Optional searches and downloads from sources you choose. Nothing is fetched automatically."
+        .Settings => "Language, folders, audio, visualizers and online services. All optional; the player works without them."
+    }
+}
+
+/// Moves to a page. Pure.
+pub fn State.go(mut s: State, p: Page) {
+    s.page = p
+}
+
+/// Takes in news from another thread. Pure.
+pub fn State.hear(mut s: State, move n: News) {
+    match move n {
+        .Catalog { ok, fts, tracks, sqlite, detail } => {
+            s.catalog = CatalogStatus { checked: true, ok, fts, tracks, sqlite, detail }
+        }
+    }
+}
+
+test "navigation changes only the page" {
+    let s = State {}
+    assert s.page is .Home
+    s.go(.Library)
+    assert s.page is .Library
+    assert !s.catalog.checked
+}
+
+test "catalog news marks the gate checked and keeps every field" {
+    let s = State {}
+    s.hear(.Catalog { ok: true, fts: true, tracks: 1, sqlite: "3.45.0", detail: "ready" })
+    assert s.catalog.checked && s.catalog.ok && s.catalog.fts
+    assert s.catalog.tracks == 1
+    assert s.catalog.sqlite == "3.45.0"
+    assert s.catalog.detail == "ready"
+    s.hear(.Catalog { ok: false, fts: false, tracks: 0, sqlite: "", detail: "no" })
+    assert s.catalog.checked && !s.catalog.ok && !s.catalog.fts
+    assert s.catalog.detail == "no"
+}

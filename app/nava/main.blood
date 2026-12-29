@@ -1,0 +1,137 @@
+/// Nava, put together: the window on this thread, the library and its workers on theirs.
+///
+/// The window draws the state, applies `on`, then takes in whatever other threads sent through
+/// their channels. It never opens the catalog or waits for a download. Later steps add the
+/// player, the visualizer and the worker pools beside the library thread.
+namespace nava
+
+/// The library thread: it alone owns the catalog. For now it runs the catalog gate, reports
+/// what it found, and waits for orders or for the window to close.
+fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
+    let p = probe(dir)
+    let _ = news.try_send(.Catalog { ok: p.ok, fts: p.fts, tracks: p.tracks, sqlite: p.sqlite, detail: p.detail })
+    loop {
+        let m = (try inbox.recv()).ok() ?? return
+        match move m {
+            .Quit => return
+        }
+    }
+}
+
+/// Where Nava keeps its files when the caller does not name a folder.
+fn data_dir(home: str) -> str needs { std.sys.Env } {
+    if !home.is_empty() { return home.clone() }
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    "$base/Nava"
+}
+
+/// Runs the whole application. `home` is the folder Nava keeps its files in.
+pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, ui.WindowHost } {
+    let dir = data_dir(home)
+    std.sys.Fs.make_dir_all(dir.clone()) ?? {}
+
+    let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let out: u8 = 0
+
+    scope {
+        let t = fork { library_thread(dir.clone(), orders, news) }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+
+        let s = State {}
+        let open = true
+        while open {
+            open = r.next(
+                mut s,
+                { _s, mut sh =>
+                    sh.window_with(ui.app.MAIN, "Nava", ui.app.WindowSpec {
+                        kind: .Standard {
+                            initial_size: ui.app.Size.new(1180.0, 760.0),
+                            min: .Some(ui.app.Size.new(960.0, 620.0)),
+                            visible: true,
+                        },
+                        capacity: 1024,
+                    })
+                    sh.every("beat", std.time.millis(40), .Beat)
+                },
+                { _id, s, mut v => draw(mut v, s) },
+                { mut s, move m, mut c => on(mut s, move m, mut c) },
+            )
+
+            // Everything other threads sent since the last turn is applied here, on the
+            // window's own thread. Nothing else changes `State`.
+            let got: Vec<News> = []
+            let _ = news.drain(mut got)
+            if !got.is_empty() {
+                for x in move got { s.hear(move x) }
+                r.invalidate(ui.app.MAIN)
+            }
+        }
+
+        let _ = orders.try_send(.Quit)
+        let _ = t.join()
+        r.quit_requested()
+    }
+    out
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(text)?; true }
+}
+
+/// Prints the catalog gate result and returns 0 only when SQLite and FTS5 are usable.
+fn probe_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = data_dir(home)
+    let p = probe(dir.clone())
+    let state = if p.ok && p.fts { "ready" } else { "needs attention" }
+    say("nava catalog gate: $state\n")
+    say("  dir: $dir\n")
+    say("  sqlite: ${if p.sqlite.is_empty() { "unknown" } else { p.sqlite }}\n")
+    say("  fts5: ${if p.fts { "working" } else { "unavailable" }}\n")
+    say("  probe tracks: ${p.tracks}\n")
+    say("  detail: ${p.detail}\n")
+    if p.ok && p.fts { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let args = std.os.args()
+        if !args.is_empty() {
+            if args[0] == "--probe" {
+                let home = if args.len() > 1 { args[1].clone() } else { "" }
+                return probe_cli(home)
+            }
+            if args[0] == "--version" {
+                say("nava 0.1.0-dev (foundation)\n")
+                return 0
+            }
+            say("usage: Nava [--probe [DIR]] [--version]\n")
+            return 2
+        }
+        run_app("")
+    }
+}
+
+test "the library thread reports a working SQLite and FTS5 gate" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let home = "/nava-test"
+        let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move orders)
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        scope {
+            let t = fork { library_thread(home.clone(), orders, news) }
+            let first = news.recv_timeout(5_000_000_000).ok()
+            assert first is .Some
+            if first is .Some(.Catalog { .. }) {
+                let .Some(.Catalog { ok, fts, tracks, .. }) = first else { assert false; return }
+                assert ok && fts && tracks == 1
+            }
+            let _ = orders.try_send(.Quit)
+            let _ = t.join()
+        }
+    }
+}

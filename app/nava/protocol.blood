@@ -1,0 +1,13 @@
+/// What the window and the library's thread say to each other. Only plain values cross a channel.
+namespace nava
+
+/// Orders from the window to the library thread.
+pub enum ToLibrary {
+    /// Stop after the current order; the window is closing.
+    Quit
+}
+
+/// News from the library thread to the window. The window applies it to its own state.
+pub enum News {
+    Catalog { ok: bool, fts: bool, tracks: u64, sqlite: str, detail: str }
+}

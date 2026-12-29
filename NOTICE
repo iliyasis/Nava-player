@@ -1,13 +1,13 @@
-Bloodify is under the MIT License (LICENSE). It is not made by Spotify and has nothing to do with it.
+Nava is under the MIT License (LICENSE). Nava is not made by, for or with Spotify, and has nothing to do with it.
 
-What it is built from, and where that is written down:
+The repository also still contains the earlier Bloodify app (app/bloodify) for reference while Nava is rewritten from it. Bloodify's notices:
 
 - librespot/NOTICE        rewritten in Blood from librespot, Spotifast, Psst, SpotifyScraper and shannon, all MIT
 - vorbis/NOTICE           written from Xiph.Org's specification; what was read beside it
 - app/bloodify/NOTICE     the two typefaces, SIL Open Font License 1.1; the licences lie in app/bloodify/fonts/
-- licenses/Blood-*        Blood, whose standard library, window toolkit, image and shader packages are built in, MIT, and
-                          the works that Blood itself is made from
 
-The visuals (visuals/looks) and the covers of the made-up library (app/bloodify/pretend/covers) were made for this project.
+What Nava itself is built from in the foundation branch:
 
-The app carries all of these texts in one file: Bloodify menu, Licences.
+- licenses/Blood-*        Blood 0.0.23, whose standard library, window toolkit (ui, ui.app) and bsqlite package are built in, MIT, and the works that Blood itself is made from
+
+Later branches add their own notices here and beside what they use. The package carries these texts in out/Nava/NOTICES.txt.

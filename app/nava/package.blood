@@ -1,0 +1,13 @@
+/// Nava: an offline-first music player for Windows, written in Blood.
+///
+/// The window, the library's thread, the player, the visuals and the workers talk
+/// through channels only. The model is pure; `on` changes it and `draw` shows it.
+Package {
+    name: "nava"
+    entry: "nava.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
