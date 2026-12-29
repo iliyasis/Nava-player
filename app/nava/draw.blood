@@ -1,5 +1,5 @@
-/// The window, drawn from `State` alone. Text and controls are laid out with `ui`; fonts and
-/// bidi support arrive with the localization step.
+/// The window, drawn from `State` alone. Every label comes from `i18n`; right-to-left text is
+/// shaped and reordered by `visual`, and the root style mirrors the whole layout for Persian.
 namespace nava
 
 const BG: u32 = 0x090b10
@@ -14,12 +14,22 @@ const FAINT: u32 = 0x6d788d
 const GOLD: u32 = 0xe8b45a
 const TEAL: u32 = 0x5fd3c4
 const RED: u32 = 0xf07178
-const FACE: u8 = 0
+
+/// The bundled Vazirmatn faces registered by `main` on `ui.FACE_USER` and up. If a file is
+/// missing, `ui` falls back to the system face.
+const FACE: u8 = 16
+const FACE_MEDIUM: u8 = 17
+const FACE_SEMIBOLD: u8 = 18
+const FACE_BOLD: u8 = 19
 
 fn ink(rgb: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, a) }
 
 fn ts(size: f32, rgb: u32) -> ui.Style {
     ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, FACE, .Left) }
+}
+
+fn tsf(size: f32, rgb: u32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, face, .Left) }
 }
 
 fn tc(size: f32, rgb: u32) -> ui.Style {
@@ -30,25 +40,93 @@ fn tr(size: f32, rgb: u32) -> ui.Style {
     ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, FACE, .Right) }
 }
 
+/// A key in the current language, shaped for the current direction.
+fn t(s: State, k: Key) -> str {
+    visual(s.lang.text(k), s.lang.rtl())
+}
+
+/// Dynamic text in the current language, shaped for the current direction.
+fn vt(s: State, text: str) -> str {
+    visual(text, s.lang.rtl())
+}
+
+/// Wraps logical text by words to `width` points, measures every candidate line in its final
+/// shaped order, and returns separate visual-order lines. `ui` wraps a single node from its
+/// left edge and draws all wrapped lines from the same left edge; for Persian that both breaks
+/// from the wrong end and left-aligns the lines. Choosing the breaks while the text is still in
+/// logical order and drawing each line as its own node lets the root direction align every line.
+fn wrap_lines<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32, rtl: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if width <= 0.0 || text.len() == 0 {
+        out.push(visual(text, rtl))
+        return out
+    }
+    let lim = if width > 24.0 { width - 12.0 } else { width }
+    let n = text.len()
+    let i: u64 = 0
+    let line_start: u64 = 0
+    let line_end: u64 = 0
+    let have = false
+    while i < n {
+        while i < n && std.text.byte(text, i) == 32u8 { i = i + 1 }
+        if i >= n { break }
+        let w0 = i
+        while i < n && std.text.byte(text, i) != 32u8 { i = i + 1 }
+        let w1 = i
+        if !have {
+            line_start = w0
+            line_end = w1
+            have = true
+            continue
+        }
+        let cand = visual(text[line_start..w1].clone(), rtl)
+        if v.measure_text(cand, font) > lim {
+            out.push(visual(text[line_start..line_end].clone(), rtl))
+            line_start = w0
+            line_end = w1
+        } else {
+            line_end = w1
+        }
+    }
+    if have {
+        out.push(visual(text[line_start..line_end].clone(), rtl))
+    }
+    out
+}
+
+/// A wrapped paragraph in the current language, aligned by the root direction.
+fn para(mut v: ui.View<Msg>, s: State, key: str, text: str, size: f32, rgb: u32, face: u8, width: f32) {
+    let font = ui.Font.aligned(size, face, if s.lang.rtl() { .Right } else { .Left })
+    let lines = wrap_lines(mut v, text, font, width, s.lang.rtl())
+    v.col(key, ui.Box { w: .Fill, gap: 3.0 }) { v =>
+        let i = 0u64
+        for line in move lines {
+            v.text("l${i}", line, v.style(ui.Style { color: .Some(ink(rgb)), font }))
+            i = i + 1
+        }
+    }
+}
+
 fn nav_item(mut v: ui.View<Msg>, key: str, target: Page, label: str, current: Page) {
     let active = target == current
     v.col(key, ui.Box {
         w: .Fill,
         pad: ui.Insets.xy(14.0, 11.0),
         style: v.style(ui.Style {
-            bg: .Some(if active { ink(RAISED) } else { ink(SIDE) }),
+            bg: .Some(ink(if active { RAISED } else { SIDE })),
             hover_bg: .Some(ink(HOVER)),
             pressed_bg: .Some(ink(LINE)),
             radius: 10.0,
         }),
     }) { v =>
         v.on_click(.Go(target))
-        v.text("t", label, v.style(ts(15.0, if active { GOLD } else { TEXT })))
+        v.text("t", label, v.style(tsf(15.0, if active { GOLD } else { TEXT }, if active { FACE_MEDIUM } else { FACE })))
     }
 }
 
 fn pill(mut v: ui.View<Msg>, key: str, label: str, good: bool) {
     v.col(key, ui.Box {
+        w: .Hug,
         pad: ui.Insets.xy(10.0, 5.0),
         style: v.style(ui.Style { bg: .Some(ink(if good { TEAL } else { RED }, 0.14)), radius: 999.0 }),
     }) { v =>
@@ -56,10 +134,10 @@ fn pill(mut v: ui.View<Msg>, key: str, label: str, good: bool) {
     }
 }
 
-fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, good: bool, last: bool) {
+fn fact(mut v: ui.View<Msg>, s: State, key: str, label_key: Key, value: str, good: bool, last: bool) {
     v.col(key, ui.Box { w: .Fill, gap: 10.0 }) { v =>
         v.row("r", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
-            v.text("k", label, v.style(ts(14.0, DIM)))
+            v.text("k", t(s, label_key), v.style(ts(14.0, DIM)))
             v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
             v.text("v", value, v.style(tr(14.0, if good { TEXT } else { RED })))
         }
@@ -69,120 +147,153 @@ fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, good: bool, last:
     }
 }
 
-fn gate_card(mut v: ui.View<Msg>, s: State) {
+fn detail_text(s: State, detail: str) -> str {
+    if detail == "SQLite and FTS5 are ready" { t(s, .DetailReady) } else { vt(s, detail) }
+}
+
+fn gate_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     v.col("gate", ui.Box { w: .Fill, pad: ui.Insets.all(22.0), gap: 14.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
         v.row("head", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
             v.col("titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
-                v.text("t", "Catalog gate", v.style(ts(19.0, TEXT)))
-                v.text("sub", "SQLite through pure-Blood bsqlite, with FTS5, on this machine.", v.style(ts(13.0, DIM)))
+                v.text("t", t(s, .GateTitle), v.style(tsf(19.0, TEXT, FACE_SEMIBOLD)))
+                para(mut v, s, "sub", s.lang.text(.GateSub), 13.0, DIM, FACE, inner - 44.0 - 130.0)
             }
             if !s.catalog.checked {
-                pill(mut v, "state", "Checking...", false)
+                pill(mut v, "state", t(s, .Checking), false)
             } else if s.catalog.ok && s.catalog.fts {
-                pill(mut v, "state", "Ready", true)
+                pill(mut v, "state", t(s, .Ready), true)
             } else {
-                pill(mut v, "state", "Needs attention", false)
+                pill(mut v, "state", t(s, .NeedsAttention), false)
             }
         }
         if !s.catalog.checked {
-            v.text("wait", "The library thread is running a throwaway database in your Nava folder.", v.style(ts(14.0, DIM)))
+            para(mut v, s, "wait", s.lang.text(.GateWait), 14.0, DIM, FACE, inner - 44.0)
         } else {
-            fact(mut v, "sqlite", "Engine", if s.catalog.sqlite.is_empty() { "SQLite" } else { "SQLite ${s.catalog.sqlite}" }, s.catalog.ok, false)
-            fact(mut v, "fts", "Full-text index", if s.catalog.fts { "FTS5 working" } else { "Not available" }, s.catalog.fts, false)
-            fact(mut v, "tracks", "Probe track found", "${s.catalog.tracks}", s.catalog.tracks == 1, false)
-            fact(mut v, "detail", "Result", s.catalog.detail, s.catalog.ok && s.catalog.fts, true)
+            // Each value is shown in its own text node; Latin technical values stay left-to-right.
+            let engine_value = if s.catalog.sqlite.is_empty() { vt(s, "SQLite") } else { vt(s, "SQLite ${s.catalog.sqlite}") }
+            fact(mut v, s, "sqlite", .FactEngine, engine_value, s.catalog.ok, false)
+            fact(mut v, s, "fts", .FactFts, t(s, if s.catalog.fts { .FtsWorking } else { .FtsMissing }), s.catalog.fts, false)
+            fact(mut v, s, "tracks", .FactTrack, vt(s, "${s.catalog.tracks}"), s.catalog.tracks == 1, false)
+            fact(mut v, s, "detail", .FactResult, detail_text(s, s.catalog.detail), s.catalog.ok && s.catalog.fts, true)
         }
     }
 }
 
-fn next_card(mut v: ui.View<Msg>, key: str, title: str, body: str, tag: str) {
+fn next_card(mut v: ui.View<Msg>, s: State, key: str, title: Key, body: Key, tag: Key, width: f32) {
     v.col(key, ui.Box { w: .Fill, pad: ui.Insets.all(18.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 14.0 }) }) { v =>
-        v.text("tag", tag, v.style(ts(11.0, GOLD)))
-        v.text("t", title, v.style(ts(16.0, TEXT)))
-        v.text("b", body, v.style(ts(13.0, DIM)))
+        v.text("tag", t(s, tag), v.style(tsf(11.0, GOLD, FACE_MEDIUM)))
+        v.text("t", t(s, title), v.style(tsf(16.0, TEXT, FACE_SEMIBOLD)))
+        para(mut v, s, "b", s.lang.text(body), 13.0, DIM, FACE, width)
     }
 }
 
-fn body(mut v: ui.View<Msg>, s: State) {
+fn placeholder(mut v: ui.View<Msg>, s: State, page: Page, inner: f32) {
+    v.col("placeholder", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
+        v.text("t", t(s, page.key()), v.style(tsf(24.0, TEXT, FACE_SEMIBOLD)))
+        para(mut v, s, "b", s.lang.text(page.note_key()), 14.0, DIM, FACE, inner - 48.0)
+        v.text("soon", t(s, .NotBuiltYet), v.style(ts(13.0, FAINT)))
+    }
+}
+
+fn lang_choice(mut v: ui.View<Msg>, s: State, key: str, l: Lang) {
+    let active = s.lang == l
+    v.col(key, ui.Box {
+        pad: ui.Insets.xy(18.0, 10.0),
+        style: v.style(ui.Style {
+            bg: .Some(ink(if active { RAISED } else { SIDE })),
+            hover_bg: .Some(ink(HOVER)),
+            pressed_bg: .Some(ink(LINE)),
+            radius: 10.0,
+        }),
+    }) { v =>
+        v.on_click(.SetLang(l))
+        v.text("t", vt(s, l.name()), v.style(ts(15.0, if active { GOLD } else { TEXT })))
+    }
+}
+
+fn language_card(mut v: ui.View<Msg>, s: State, inner: f32) {
+    v.col("lang-card", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 12.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
+        v.text("tag", t(s, .PageSettings), v.style(tsf(12.0, TEAL, FACE_MEDIUM)))
+        para(mut v, s, "note", s.lang.text(.NoteSettings), 14.0, DIM, FACE, inner - 48.0)
+        v.text("lang-title", t(s, .LangTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
+        para(mut v, s, "lang-note", s.lang.text(.LangNote), 13.0, DIM, FACE, inner - 48.0)
+        v.row("choices", ui.Box { gap: 10.0 }) { v =>
+            lang_choice(mut v, s, "en", .En)
+            lang_choice(mut v, s, "fa", .Fa)
+        }
+        v.text("soon", t(s, .NotBuiltYet), v.style(ts(13.0, FAINT)))
+    }
+}
+
+fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
+    let card_w = (inner - 14.0) * 0.5 - 36.0
     match s.page {
         .Home => {
             v.col("hero", ui.Box { w: .Fill, pad: ui.Insets.xy(26.0, 24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 18.0 }) }) { v =>
-                v.text("kicker", "LOCAL-FIRST MUSIC PLAYER", v.style(ts(12.0, GOLD)))
-                v.text("title", "Your music, on your machine.", v.style(ts(30.0, TEXT)))
-                v.text("line", "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer.", v.style(ts(14.0, DIM)))
+                v.text("kicker", t(s, .Kicker), v.style(tsf(12.0, GOLD, FACE_MEDIUM)))
+                v.text("title", t(s, .HeroTitle), v.style(tsf(30.0, TEXT, FACE_BOLD)))
+                para(mut v, s, "line", s.lang.text(.HeroBody), 14.0, DIM, FACE, inner - 52.0)
             }
-            gate_card(mut v, s)
+            gate_card(mut v, s, inner)
             v.row("next", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-                next_card(mut v, "n1", "Catalog and browsing", "Tracks, albums, artists, genres, labels, folders and formats, served in pages from the library thread.", "NEXT")
-                next_card(mut v, "n2", "English and Persian", "Both directions, right-to-left included, with a bundled Persian typeface and mirrored layout.", "THEN")
+                next_card(mut v, s, "n1", .NextCatalogTitle, .NextCatalogBody, .NextTag, card_w)
+                next_card(mut v, s, "n2", .NextEditsTitle, .NextEditsBody, .ThenTag, card_w)
             }
         }
-        .Library => {
-            v.col("placeholder", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
-                v.text("tag", "LIBRARY", v.style(ts(12.0, TEAL)))
-                v.text("t", Page.Library.title(), v.style(ts(24.0, TEXT)))
-                v.text("b", Page.Library.note(), v.style(ts(14.0, DIM)))
-                v.text("soon", "Not built yet. The shell and the catalog gate come first.", v.style(ts(13.0, FAINT)))
-            }
-        }
-        .Playlists => placeholder(mut v, s.page, "PLAYLISTS")
-        .Inbox => placeholder(mut v, s.page, "INBOX")
-        .Downloads => placeholder(mut v, s.page, "DOWNLOADS")
-        .Settings => placeholder(mut v, s.page, "SETTINGS")
-    }
-}
-
-fn placeholder(mut v: ui.View<Msg>, page: Page, tag: str) {
-    v.col("placeholder", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
-        v.text("tag", tag, v.style(ts(12.0, TEAL)))
-        v.text("t", page.title(), v.style(ts(24.0, TEXT)))
-        v.text("b", page.note(), v.style(ts(14.0, DIM)))
-        v.text("soon", "Not built yet. The shell and the catalog gate come first.", v.style(ts(13.0, FAINT)))
+        .Settings => language_card(mut v, s, inner)
+        .Library => placeholder(mut v, s, .Library, inner)
+        .Playlists => placeholder(mut v, s, .Playlists, inner)
+        .Inbox => placeholder(mut v, s, .Inbox, inner)
+        .Downloads => placeholder(mut v, s, .Downloads, inner)
     }
 }
 
 pub fn draw(mut v: ui.View<Msg>, s: State) {
-    let root = v.style(ui.Style { bg: .Some(ink(BG)) })
+    let inner = v.width() - 264.0 - 68.0
+    let root = v.style(ui.Style { bg: .Some(ink(BG)), direction: s.lang.direction() })
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { v =>
-        // The sidebar.
-        v.col("side", ui.Box { w: .Fixed(264.0), h: .Fill, pad: ui.Insets.xy(18.0, 24.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
+        // The sidebar. In Persian it moves to the right and its labels align right.
+        v.col("side", ui.Box { w: .Fixed { pt: 264.0 }, h: .Fill, pad: ui.Insets.xy(18.0, 24.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
             v.col("brand", ui.Box { w: .Fill, gap: 0.0, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-                v.text("name", "Nava", v.style(ts(36.0, TEXT)))
-                v.text("fa", "نوا", v.style(ts(18.0, GOLD)))
-                v.text("sub", "Music, kept close.", v.style(ts(12.0, FAINT)))
+                v.text("name", t(s, .BrandMain), v.style(tsf(36.0, TEXT, FACE_BOLD)))
+                v.text("fa", t(s, .BrandAlt), v.style(tsf(18.0, GOLD, FACE_MEDIUM)))
+                v.text("sub", t(s, .BrandTagline), v.style(ts(12.0, FAINT)))
             }
             v.space()
-            v.text("sec-lib", "LIBRARY", v.style(ts(11.0, FAINT)))
-            nav_item(mut v, "home", .Home, Page.Home.title(), s.page)
-            nav_item(mut v, "library", .Library, Page.Library.title(), s.page)
-            nav_item(mut v, "playlists", .Playlists, Page.Playlists.title(), s.page)
+            v.text("sec-lib", t(s, .SectionLibrary), v.style(tsf(11.0, FAINT, FACE_MEDIUM)))
+            nav_item(mut v, "home", .Home, t(s, .PageHome), s.page)
+            nav_item(mut v, "library", .Library, t(s, .PageLibrary), s.page)
+            nav_item(mut v, "playlists", .Playlists, t(s, .PagePlaylists), s.page)
             v.space()
-            v.text("sec-work", "WORK", v.style(ts(11.0, FAINT)))
-            nav_item(mut v, "inbox", .Inbox, Page.Inbox.title(), s.page)
-            nav_item(mut v, "downloads", .Downloads, Page.Downloads.title(), s.page)
+            v.text("sec-work", t(s, .SectionWork), v.style(tsf(11.0, FAINT, FACE_MEDIUM)))
+            nav_item(mut v, "inbox", .Inbox, t(s, .PageInbox), s.page)
+            nav_item(mut v, "downloads", .Downloads, t(s, .PageDownloads), s.page)
             v.space()
-            nav_item(mut v, "settings", .Settings, Page.Settings.title(), s.page)
-            v.text("version", "v0.1.0-dev · foundation", v.style(ts(11.0, FAINT)))
+            nav_item(mut v, "settings", .Settings, t(s, .PageSettings), s.page)
+            v.text("lang-label", t(s, .LangTitle), v.style(ts(11.0, FAINT)))
+            v.button("lang", vt(s, s.lang.other().name()), .SetLang(s.lang.other()))
+            v.text("version", t(s, .Version), v.style(ts(11.0, FAINT)))
         }
         // The page.
         v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 18.0, pad: ui.Insets.xy(34.0, 28.0) }) { v =>
             v.row("top", ui.Box { w: .Fill, align: .Center }) { v =>
                 v.col("titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
-                    v.text("crumb", "NAVA  /  ${std.text.upper(Page.title(s.page))}", v.style(ts(12.0, GOLD)))
-                    v.text("title", Page.title(s.page), v.style(ts(28.0, TEXT)))
+                    let title = t(s, s.page.key())
+                    v.text("crumb", vt(s, "NAVA  /  ${s.lang.text(s.page.key())}"), v.style(ts(12.0, GOLD)))
+                    v.text("title", title, v.style(tsf(28.0, TEXT, FACE_SEMIBOLD)))
                 }
                 v.row("badges", ui.Box { gap: 8.0, align: .Center }) { v =>
-                    pill(mut v, "offline", "Offline first", true)
-                    pill(mut v, "telemetry", "No telemetry", true)
+                    pill(mut v, "offline", t(s, .OfflineFirst), true)
+                    pill(mut v, "telemetry", t(s, .NoTelemetry), true)
                 }
             }
             v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { v =>
-                body(mut v, s)
+                body(mut v, s, inner)
             }
             v.row("foot", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
-                v.text("l", "Catalog is checked when Nava starts; it never blocks the window.", v.style(ts(12.0, FAINT)))
+                para(mut v, s, "l", s.lang.text(.FootNote), 12.0, FAINT, FACE, inner - 120.0)
                 v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
-                v.button("quit", "Quit", .Quit)
+                v.button("quit", t(s, .Quit), .Quit)
             }
         }
     }

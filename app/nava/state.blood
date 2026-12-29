@@ -26,34 +26,40 @@ pub struct CatalogStatus {
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
     pub page: Page = .Home
+    pub lang: Lang = .En
     pub catalog: CatalogStatus = CatalogStatus {}
 }
 
-pub fn Page.title(p: Page) -> str {
+pub fn Page.key(p: Page) -> Key {
     match p {
-        .Home => "Home"
-        .Library => "Library"
-        .Playlists => "Playlists"
-        .Inbox => "Inbox"
-        .Downloads => "Downloads"
-        .Settings => "Settings"
+        .Home => .PageHome
+        .Library => .PageLibrary
+        .Playlists => .PagePlaylists
+        .Inbox => .PageInbox
+        .Downloads => .PageDownloads
+        .Settings => .PageSettings
     }
 }
 
-pub fn Page.note(p: Page) -> str {
+pub fn Page.note_key(p: Page) -> Key {
     match p {
-        .Home => "Your music, on your machine. No account, no telemetry, no network required."
-        .Library => "Artists, albums, genres, years, labels, composers, formats and folders will be browsed from the local catalog."
-        .Playlists => "Hand-built and rule-based playlists, with edits that show at once and can be undone."
-        .Inbox => "Files and folders dropped here are identified, checked for doubt, and only then filed."
-        .Downloads => "Optional searches and downloads from sources you choose. Nothing is fetched automatically."
-        .Settings => "Language, folders, audio, visualizers and online services. All optional; the player works without them."
+        .Home => .NoteHome
+        .Library => .NoteLibrary
+        .Playlists => .NotePlaylists
+        .Inbox => .NoteInbox
+        .Downloads => .NoteDownloads
+        .Settings => .NoteSettings
     }
 }
 
 /// Moves to a page. Pure.
 pub fn State.go(mut s: State, p: Page) {
     s.page = p
+}
+
+/// Chooses the interface language. Pure; the window's loop saves it.
+pub fn State.set_lang(mut s: State, l: Lang) {
+    s.lang = l
 }
 
 /// Takes in news from another thread. Pure.
@@ -65,10 +71,15 @@ pub fn State.hear(mut s: State, move n: News) {
     }
 }
 
-test "navigation changes only the page" {
+test "navigation and language change only what they name" {
     let s = State {}
     assert s.page is .Home
+    assert s.lang is .En
     s.go(.Library)
+    assert s.page is .Library
+    assert s.lang is .En
+    s.set_lang(.Fa)
+    assert s.lang is .Fa
     assert s.page is .Library
     assert !s.catalog.checked
 }
@@ -83,4 +94,13 @@ test "catalog news marks the gate checked and keeps every field" {
     s.hear(.Catalog { ok: false, fts: false, tracks: 0, sqlite: "", detail: "no" })
     assert s.catalog.checked && !s.catalog.ok && !s.catalog.fts
     assert s.catalog.detail == "no"
+}
+
+test "every page has a title key and a note key" {
+    for p in [Page.Home, Page.Library, Page.Playlists, Page.Inbox, Page.Downloads, Page.Settings] {
+        assert !Lang.En.text(p.key()).is_empty()
+        assert !Lang.Fa.text(p.key()).is_empty()
+        assert !Lang.En.text(p.note_key()).is_empty()
+        assert !Lang.Fa.text(p.note_key()).is_empty()
+    }
 }
