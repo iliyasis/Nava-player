@@ -1,8 +1,8 @@
-/// Nava, put together: the window on this thread, the library and its workers on theirs.
+/// Nava, put together: the window on this thread, the library and the player on theirs.
 ///
 /// The window draws the state, applies `on`, then takes in whatever other threads sent through
-/// their channels. It never opens the catalog or waits for a download. Later steps add the
-/// player, the visualizer and the worker pools beside the library thread.
+/// their channels. It never opens the catalog, the audio file or waits for a download. Later
+/// steps add the visualizer and the worker pools beside the library and player threads.
 namespace nava
 
 /// The library thread: it alone owns the catalog. It runs the catalog gate, reports what it
@@ -157,19 +157,22 @@ fn install_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, 
 }
 
 /// Runs the whole application. `home` is the folder Nava keeps its files in.
-pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale } {
+pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock } {
     let dir = data_dir(home)
     std.sys.Fs.make_dir_all(dir.clone()) ?? {}
     let lang = initial_lang(dir.clone())
 
     let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move orders)
+    let player_orders: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move player_orders)
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move news)
     let out: u8 = 0
 
     scope {
         let t = fork { library_thread(dir.clone(), orders, news) }
+        let pd = fork { player_thread(player_orders, news, false) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         install_fonts(mut r)
@@ -182,6 +185,11 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let sent_edit: u64 = 0
         let sent_approve: u64 = 0
         let sent_reject: u64 = 0
+        let sent_load: u64 = 0
+        let sent_pause: u64 = 0
+        let sent_resume: u64 = 0
+        let sent_seek: u64 = 0
+        let sent_volume: u64 = 0
         let open = true
         while open {
             open = r.next(
@@ -258,6 +266,34 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 sent_reject = s.inbox.reject_seq
             }
 
+            // Player orders: each changed sequence becomes one message. A pause or resume that
+            // a later toggle in the same turn already reversed is left out.
+            if s.player.load_seq != sent_load {
+                let load = s.player.load_target
+                let _ = player_orders.try_send(.Load(PlayerLoad {
+                    ticket: load.ticket,
+                    path: load.path.clone(),
+                    start_ms: load.start_ms,
+                }))
+                sent_load = s.player.load_seq
+            }
+            if s.player.pause_seq != sent_pause {
+                if !s.player.playing { let _ = player_orders.try_send(.Pause) }
+                sent_pause = s.player.pause_seq
+            }
+            if s.player.resume_seq != sent_resume {
+                if s.player.playing { let _ = player_orders.try_send(.Resume) }
+                sent_resume = s.player.resume_seq
+            }
+            if s.player.seek_seq != sent_seek {
+                let _ = player_orders.try_send(.Seek(s.player.seek_target))
+                sent_seek = s.player.seek_seq
+            }
+            if s.player.volume_seq != sent_volume {
+                let _ = player_orders.try_send(.Volume(s.player.volume_target))
+                sent_volume = s.player.volume_seq
+            }
+
             // Everything other threads sent since the last turn is applied here, on the
             // window's own thread. Nothing else changes `State`.
             let got: Vec<News> = []
@@ -276,7 +312,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         }
 
         let _ = orders.try_send(.Quit)
+        let _ = player_orders.try_send(.Quit)
         let _ = t.join()
+        let _ = pd.join()
         r.quit_requested()
     }
     out
@@ -434,8 +472,58 @@ fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, st
     0
 }
 
+/// Plays one file through the real player thread and prints what the player reports, until it
+/// ends or fails. `--silent` uses the test output instead of the machine's speaker.
+fn play_cli(path: str, silent: bool) -> u8 needs { sound.Mac, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let orders: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    say("nava play: ${path}\n")
+    if silent { say("  output: silent\n") }
+    let code: u8 = 0
+    let finished = false
+    let last_ms: u64 = 0
+    scope {
+        let p = fork { player_thread(orders, news, silent) }
+        let _ = orders.try_send(.Load(PlayerLoad { ticket: 1, path: path.clone(), start_ms: 0 }))
+        while !finished {
+            let got = news.recv_timeout(30_000_000_000)
+            if got is .Err(_) {
+                say("nava play: the player stopped responding\n")
+                code = 1
+                break
+            }
+            let item = std.Result.ok(move got)
+            if item is .Some(n) {
+                match move n {
+                    .PlayerOpened { duration_ms, .. } => {
+                        say("  opened: ${duration_ms} ms\n")
+                    }
+                    .PlayerPosition { position_ms, .. } => {
+                        last_ms = position_ms
+                    }
+                    .PlayerEnded { .. } => {
+                        say("  ended at ${last_ms} ms\n")
+                        finished = true
+                    }
+                    .PlayerError { code: bad, .. } => {
+                        say("  error: ${bad}\n")
+                        code = 1
+                        finished = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let _ = orders.try_send(.Quit)
+        let _ = p.join()
+    }
+    code
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac } {
         let args = std.os.args()
         if !args.is_empty() {
             if args[0] == "--probe" {
@@ -491,6 +579,14 @@ pub fn main() -> u8 {
                 let home = if args.len() > 2 { args[2].clone() } else { "" }
                 return reject_cli(args[1].clone(), home)
             }
+            if args[0] == "--play" {
+                if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2] != "--silent") {
+                    say("usage: Nava --play PATH [--silent]\n")
+                    return 2
+                }
+                let silent = args.len() > 2 && args[2] == "--silent"
+                return play_cli(args[1].clone(), silent)
+            }
             if args[0] == "--home" {
                 if args.len() < 2 {
                     say("usage: Nava --home DIR\n")
@@ -499,10 +595,10 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (local search)\n")
+                say("nava 0.1.0-dev (player)\n")
                 return 0
             }
-            say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--home DIR] [--version]\n")
+            say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")
             return 2
         }
         run_app("")

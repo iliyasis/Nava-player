@@ -55,8 +55,8 @@ pub enum Key {
     ThenTag
     NextEditsTitle
     NextEditsBody
-    NextPlayTitle
-    NextPlayBody
+    NextOnlineTitle
+    NextOnlineBody
     OfflineFirst
     NoTelemetry
     FootNote
@@ -155,6 +155,21 @@ pub enum Key {
     ErrUnavailable
     ErrCatalog
     ErrIo
+    PlayerNowPlaying
+    PlayerNothing
+    PlayerPlay
+    PlayerPause
+    PlayerPrev
+    PlayerNext
+    PlayerLoading
+    PlayerVolume
+    PlayerError
+    PlayerErrMissing
+    PlayerErrNotSound
+    PlayerErrDamaged
+    PlayerErrNoSpeaker
+    PlayerErrUnplugged
+    PlayerErrSpeaker
 }
 
 /// The label a facet shows in the Library rail and header.
@@ -315,8 +330,8 @@ fn en(k: Key) -> str {
         .ThenTag => "THEN"
         .NextEditsTitle => "Playlists and edits"
         .NextEditsBody => "Hand-built playlists, edits that show at once, and undo and redo."
-        .NextPlayTitle => "Local playback"
-        .NextPlayBody => "Play tracks from the catalog offline, with a queue, seek, volume and no network."
+        .NextOnlineTitle => "Online, when you ask"
+        .NextOnlineBody => "Optional search, downloads and suggestions that never run on their own."
         .OfflineFirst => "Offline first"
         .NoTelemetry => "No telemetry"
         .FootNote => "Catalog is checked when Nava starts; it never blocks the window."
@@ -415,6 +430,21 @@ fn en(k: Key) -> str {
         .ErrUnavailable => "The local catalog is unavailable."
         .ErrCatalog => "The catalog reported an error:"
         .ErrIo => "File error:"
+        .PlayerNowPlaying => "NOW PLAYING"
+        .PlayerNothing => "Nothing playing"
+        .PlayerPlay => "Play"
+        .PlayerPause => "Pause"
+        .PlayerPrev => "Previous"
+        .PlayerNext => "Next"
+        .PlayerLoading => "Loading..."
+        .PlayerVolume => "Volume"
+        .PlayerError => "Playback failed"
+        .PlayerErrMissing => "The file could not be found."
+        .PlayerErrNotSound => "This file is not audio Nava can play."
+        .PlayerErrDamaged => "The file is damaged."
+        .PlayerErrNoSpeaker => "No sound output is available."
+        .PlayerErrUnplugged => "The audio output was unplugged. Press play to try again."
+        .PlayerErrSpeaker => "The audio output stopped. Press play to try again."
     }
 }
 
@@ -459,8 +489,8 @@ fn fa(k: Key) -> str {
         .ThenTag => "سپس"
         .NextEditsTitle => "پلی‌لیست‌ها و ویرایش‌ها"
         .NextEditsBody => "پلی‌لیست‌های دست‌ساز، ویرایش‌های فوری و بازگشت و ازنو."
-        .NextPlayTitle => "پخش محلی"
-        .NextPlayBody => "آهنگ‌های کاتالوگ را آفلاین پخش کنید؛ با صف پخش، جابه‌جایی زمان، صدا و بدون شبکه."
+        .NextOnlineTitle => "آنلاین، وقتی خودت بخواهی"
+        .NextOnlineBody => "جست‌وجو، دانلود و پیشنهاد اختیاری که هرگز خودکار اجرا نمی‌شوند."
         .OfflineFirst => "اول آفلاین"
         .NoTelemetry => "بدون ردیابی"
         .FootNote => "کاتالوگ هنگام شروع نوا بررسی می‌شود؛ هرگز پنجره را متوقف نمی‌کند."
@@ -559,6 +589,21 @@ fn fa(k: Key) -> str {
         .ErrUnavailable => "کاتالوگ محلی در دسترس نیست."
         .ErrCatalog => "کاتالوگ خطایی گزارش کرد:"
         .ErrIo => "خطای فایل:"
+        .PlayerNowPlaying => "در حال پخش"
+        .PlayerNothing => "چیزی در حال پخش نیست"
+        .PlayerPlay => "پخش"
+        .PlayerPause => "توقف"
+        .PlayerPrev => "قبلی"
+        .PlayerNext => "بعدی"
+        .PlayerLoading => "در حال بارگذاری..."
+        .PlayerVolume => "صدا"
+        .PlayerError => "پخش ناموفق بود"
+        .PlayerErrMissing => "فایل پیدا نشد."
+        .PlayerErrNotSound => "این فایل صوتی قابل پخش در نوا نیست."
+        .PlayerErrDamaged => "فایل آسیب‌دیده است."
+        .PlayerErrNoSpeaker => "خروجی صوتی در دسترس نیست."
+        .PlayerErrUnplugged => "خروجی صوتی قطع شد. برای تلاش دوباره پخش را بزنید."
+        .PlayerErrSpeaker => "خروجی صوتی متوقف شد. برای تلاش دوباره پخش را بزنید."
     }
 }
 
@@ -579,7 +624,7 @@ test "every key has text in both languages" {
         Key.NotBuiltYet, Key.GateTitle, Key.GateSub, Key.Checking, Key.Ready, Key.NeedsAttention, Key.GateWait,
         Key.FactEngine, Key.FactFts, Key.FactTrack, Key.FactResult, Key.FtsWorking, Key.FtsMissing, Key.DetailReady,
         Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.NextTag, Key.ThenTag,
-        Key.NextEditsTitle, Key.NextEditsBody, Key.NextPlayTitle, Key.NextPlayBody,
+        Key.NextEditsTitle, Key.NextEditsBody, Key.NextOnlineTitle, Key.NextOnlineBody,
         Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
         Key.FacetTracks, Key.FacetAlbums, Key.FacetArtists, Key.FacetAlbumArtists, Key.FacetGenres,
         Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,
@@ -603,6 +648,10 @@ test "every key has text in both languages" {
         Key.ErrDestMissing, Key.ErrDestExhausted, Key.ErrSourceChanged, Key.ErrCopyFailed,
         Key.ErrNotFound, Key.ErrNotPending, Key.ErrDuplicate, Key.ErrUnavailable,
         Key.ErrCatalog, Key.ErrIo,
+        Key.PlayerNowPlaying, Key.PlayerNothing, Key.PlayerPlay, Key.PlayerPause,
+        Key.PlayerPrev, Key.PlayerNext, Key.PlayerLoading, Key.PlayerVolume, Key.PlayerError,
+        Key.PlayerErrMissing, Key.PlayerErrNotSound, Key.PlayerErrDamaged, Key.PlayerErrNoSpeaker,
+        Key.PlayerErrUnplugged, Key.PlayerErrSpeaker,
     ] {
         assert !Lang.En.text(k).is_empty()
         assert !Lang.Fa.text(k).is_empty()
