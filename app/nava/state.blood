@@ -31,6 +31,9 @@ pub struct BrowseState {
     pub in_group: bool = false
     pub group: str = ""
     pub detail: str = ""
+    /// Text typed into the Library search field; non-blank text replaces facet browsing with a
+    /// page of full-text matches.
+    pub query: str = ""
     pub offset: u64 = 0
     pub limit: u64 = 25
     /// Bumped for every question, so answers to older questions are ignored.
@@ -167,19 +170,41 @@ pub fn State.reload_browse(mut s: State) {
     s.browse.rows = []
 }
 
-/// Opens a facet at its first page, leaving any selected group.
+/// True while the Library page shows search results instead of facet browsing.
+pub fn BrowseState.searching(b: BrowseState) -> bool {
+    !b.query.trim().is_empty()
+}
+
+/// Updates the Library search text. A changed search starts from its first page; when the
+/// trimmed text is unchanged (say, a trailing space was added) no new request is made.
+pub fn State.set_search(mut s: State, text: str) {
+    let was = s.browse.query.trim().clone()
+    let now = text.trim().clone()
+    s.browse.query = text.clone()
+    if was == now { return }
+    s.browse.offset = 0
+    s.reload_browse()
+}
+
+/// Leaves search mode and returns to the current facet (or open group) at its first page.
+pub fn State.clear_search(mut s: State) {
+    s.set_search("")
+}
+
+/// Opens a facet at its first page, leaving any selected group or search.
 pub fn State.open_facet(mut s: State, f: Facet) {
     s.browse.facet = f
     s.browse.in_group = false
     s.browse.group = ""
     s.browse.detail = ""
+    s.browse.query = ""
     s.browse.offset = 0
     s.reload_browse()
 }
 
 /// Opens the group shown at `ix` of the current group page.
 pub fn State.open_group_row(mut s: State, ix: u64) {
-    if s.browse.facet == .Tracks || s.browse.in_group || ix >= s.browse.rows.len() { return }
+    if s.browse.searching() || s.browse.facet == .Tracks || s.browse.in_group || ix >= s.browse.rows.len() { return }
     let name = match s.browse.rows[ix] {
         .Group(g) => g.name.clone()
         .Track(_) => return
@@ -486,6 +511,47 @@ test "library navigation opens groups, pages, and ignores stale answers" {
     s.browse.offset = 4
     s.step_browse(1)
     assert s.browse.offset == 4
+}
+
+test "library search is pure, debounces unchanged text, pages and clears back to the facet" {
+    let s = State {}
+    s.go(.Library)
+    let base = s.browse.req
+    assert !s.browse.searching()
+    // Opening a facet clears any search text.
+    s.set_search("nava")
+    assert s.browse.searching() && s.browse.query == "nava" && s.browse.req == base + 1 && s.browse.offset == 0
+    // Only trailing whitespace changed: text updates, no new request.
+    s.set_search("nava  ")
+    assert s.browse.query == "nava  " && s.browse.req == base + 1
+    s.browse.offset = 50
+    s.set_search("parisa")
+    assert s.browse.req == base + 2 && s.browse.offset == 0 && s.browse.searching()
+    // Stale search answers are dropped; the newest fills the page.
+    s.hear(.Page(BrowsePage { req: base + 1, query: "nava", total: 99 }))
+    assert s.browse.total == 0 && s.browse.loading
+    s.hear(.Page(BrowsePage {
+        req: base + 2,
+        query: "parisa",
+        total: 3,
+        rows: [.Track(TrackRow { id: 1, title: "Nava" }), .Track(TrackRow { id: 2, title: "Dawn" })],
+    }))
+    assert !s.browse.loading && s.browse.total == 3 && s.browse.rows.len() == 2
+    s.browse.limit = 2
+    s.step_browse(1)
+    assert s.browse.offset == 2 && s.browse.req == base + 3 && s.browse.searching()
+    s.hear(.Page(BrowsePage { req: base + 3, query: "parisa", offset: 2, total: 3, rows: [.Track(TrackRow { id: 3, title: "Barf" })] }))
+    assert s.browse.offset == 2 && s.browse.rows.len() == 1
+    // A group row cannot be opened from a search page.
+    s.open_group_row(0)
+    assert !s.browse.in_group
+    // Clearing restores facet browsing at its first page.
+    s.clear_search()
+    assert !s.browse.searching() && s.browse.query.is_empty() && s.browse.offset == 0
+    assert s.browse.req == base + 4
+    s.set_search("dawn")
+    s.open_facet(.Artists)
+    assert !s.browse.searching() && s.browse.query.is_empty() && s.browse.facet is .Artists
 }
 
 test "navigation and language change only what they name" {

@@ -13,6 +13,10 @@ pub enum Msg {
     BackToGroups
     BrowsePrev
     BrowseNext
+    /// Text typed into the Library search field.
+    SearchQuery(str)
+    /// Leave search results and return to facet browsing.
+    ClearSearch
     /// Text typed into the Inbox's source-folder or destination field.
     ImportSource(str)
     ImportDest(str)
@@ -42,6 +46,8 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .BackToGroups => s.close_group()
         .BrowsePrev => s.step_browse(-1)
         .BrowseNext => s.step_browse(1)
+        .SearchQuery(text) => s.set_search(text)
+        .ClearSearch => s.clear_search()
         .ImportSource(text) => s.set_import_source(text)
         .ImportDest(text) => s.set_import_dest(text)
         .StageImport => s.stage_import()
@@ -80,4 +86,8 @@ test "on drives the library view through pure state changes" {
     assert s.browse.facet is .Albums && s.browse.req == 2 && s.browse.loading
     on(mut s, .OpenFacet(.Tracks), mut c)
     assert s.browse.facet is .Tracks && s.browse.req == 3
+    on(mut s, .SearchQuery("parisa".clone()), mut c)
+    assert s.browse.searching() && s.browse.query == "parisa" && s.browse.req == 4
+    on(mut s, .ClearSearch, mut c)
+    assert !s.browse.searching() && s.browse.query.is_empty() && s.browse.req == 5
 }

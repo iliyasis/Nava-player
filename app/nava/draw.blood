@@ -703,7 +703,7 @@ fn inbox_page(mut v: ui.View<Msg>, s: State, inner: f32) {
     }
 }
 
-fn library_card(mut v: ui.View<Msg>, s: State, inner: f32) {
+fn library_browse(mut v: ui.View<Msg>, s: State, inner: f32) {
     let rail_w = if inner < 700.0 { 140.0 } else { 158.0 }
     let card_w = inner - rail_w - 14.0
     v.row("library", ui.Box { w: .Fill, gap: 14.0 }) { v =>
@@ -783,6 +783,106 @@ fn library_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     }
 }
 
+fn search_query_msg(move text: str) -> Msg { .SearchQuery(text) }
+
+fn search_bar(mut v: ui.View<Msg>, s: State, inner: f32) {
+    // `ui` paints field hints as raw runs, so the placeholder is shaped here and the field is
+    // given the language's base direction.
+    let placeholder = visual(s.lang.text(.SearchPlaceholder), s.lang.rtl())
+    let font = ui.Font.aligned(13.5, FACE, .Left)
+    let style = v.style(ui.Style {
+        bg: .Some(ink(SIDE)),
+        color: .Some(ink(TEXT)),
+        caret_ink: .Some(ink(GOLD)),
+        border_w: 1.0,
+        border: .Some(ink(LINE)),
+        radius: 8.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+        direction: s.lang.direction(),
+    })
+    v.col("search-card", ui.Box {
+        w: .Fill,
+        pad: ui.Insets.xy(14.0, 10.0),
+        gap: 5.0,
+        style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 14.0 }),
+    }) { v =>
+        v.row("search-row", ui.Box { w: .Fill, gap: 10.0, align: .End }) { v =>
+            v.col("search-field", ui.Box { w: .Fill, gap: 4.0 }) { v =>
+                v.text("lbl", t(s, .SearchLabel), v.style(ts(11.5, DIM)))
+                v.field("q", placeholder, s.browse.query.clone(), ui.FieldSpec {
+                    w: .Fill,
+                    h: .Fixed { pt: 32.0 },
+                    font: .Some(font),
+                    style,
+                }, { move text => search_query_msg(text) })
+            }
+            if s.browse.searching() {
+                lib_button(mut v, "clear", t(s, .SearchClear), .ClearSearch)
+            }
+        }
+        if s.browse.searching() {
+            para(mut v, s, "hint", s.lang.text(.SearchHint), 11.5, FAINT, FACE, inner - 28.0)
+        }
+    }
+}
+
+fn search_results(mut v: ui.View<Msg>, s: State, inner: f32) {
+    v.col("search-results", ui.Box {
+        w: .Fill,
+        pad: ui.Insets.all(18.0),
+        gap: 12.0,
+        style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }),
+    }) { v =>
+        v.row("head", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+            v.col("titles", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                v.text("kicker", t(s, .SearchResultsTitle), v.style(tsf(11.0, GOLD, FACE_MEDIUM)))
+                v.text_box("query", vt(s, s.browse.query.trim().clone()), .Fill, .Hug, v.style(tsf(20.0, TEXT, FACE_SEMIBOLD)))
+            }
+            if !s.browse.loading && s.browse.error.is_empty() {
+                v.text("count", vt(s, facet_count_text(s.lang, .Tracks, s.browse.total)), v.style(ts(13.0, DIM)))
+            }
+        }
+        if !s.browse.error.is_empty() {
+            v.col("err", ui.Box { w: .Fill, pad: ui.Insets.all(14.0), gap: 6.0, style: v.style(ui.Style { bg: .Some(ink(RED, 0.10)), radius: 12.0 }) }) { v =>
+                v.text("t", t(s, .SearchError), v.style(tsf(15.0, RED, FACE_SEMIBOLD)))
+                v.text_box("detail", vt(s, s.browse.error), .Fill, .Hug, v.style(ts(12.0, DIM)))
+            }
+        } else if s.browse.loading && s.browse.rows.is_empty() {
+            v.text("loading", t(s, .SearchLoading), v.style(ts(14.0, DIM)))
+        } else if s.browse.total == 0 {
+            v.col("empty", ui.Box { w: .Fill, pad: ui.Insets.xy(4.0, 18.0), gap: 8.0 }) { v =>
+                v.text("t", t(s, .SearchEmptyTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
+                para(mut v, s, "b", s.lang.text(.SearchEmptyNote), 13.0, DIM, FACE, inner - 72.0)
+            }
+        } else {
+            let n = s.browse.rows.len()
+            for ix in 0..n { lib_track_row(mut v, s, ix) }
+        }
+        let pages = s.browse.page_count()
+        if pages > 1 {
+            let page = s.browse.offset / s.browse.limit + 1
+            v.row("pager", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                if page > 1 { lib_button(mut v, "prev", t(s, .LibPrev), .BrowsePrev) }
+                v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
+                v.text("at", vt(s, "${page} ${s.lang.text(.LibOf)} ${pages}"), v.style(ts(12.0, FAINT)))
+                v.col("grow2", ui.Box { w: .Fill }) { v => v.space() }
+                if page < pages { lib_button(mut v, "next", t(s, .LibNext), .BrowseNext) }
+            }
+        }
+    }
+}
+
+fn library_card(mut v: ui.View<Msg>, s: State, inner: f32) {
+    v.col("library-page", ui.Box { w: .Fill, gap: 14.0 }) { v =>
+        search_bar(mut v, s, inner)
+        if s.browse.searching() {
+            search_results(mut v, s, inner)
+        } else {
+            library_browse(mut v, s, inner)
+        }
+    }
+}
+
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     let card_w = (inner - 14.0) * 0.5 - 36.0
     match s.page {
@@ -794,7 +894,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
             }
             gate_card(mut v, s, inner)
             v.row("next", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-                next_card(mut v, s, "n1", .NextSearchTitle, .NextSearchBody, .NextTag, card_w)
+                next_card(mut v, s, "n1", .NextPlayTitle, .NextPlayBody, .NextTag, card_w)
                 next_card(mut v, s, "n2", .NextEditsTitle, .NextEditsBody, .ThenTag, card_w)
             }
         }
