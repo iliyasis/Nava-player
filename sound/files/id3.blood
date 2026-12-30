@@ -103,7 +103,14 @@ priv fn read_frame(name: str, b: [u8], all: bool, mut t: Tags) {
     if name == "TXXX" {
         // A name of the writer's own, then the text. ffmpeg puts lyrics here, under the name of the frame they belong in.
         let from = 1 + text_end(coding, b[1..])
-        if all && from < b.len() && id3_text(coding, b[1..from]) == "USLT" { set_text(mut t.lyrics, id3_text(coding, b[from..])) }
+        if from < b.len() {
+            let key = id3_text(coding, b[1..from])
+            let value = id3_text(coding, b[from..])
+            if all && key == "USLT" { set_text(mut t.lyrics, move value) }
+            else if key == "GENRE" || key == "TCON" { set_text(mut t.genre, move value) }
+            else if key == "COMPOSER" || key == "TCOM" { set_text(mut t.composer, move value) }
+            else if key == "LABEL" || key == "PUBLISHER" || key == "TPUB" { set_text(mut t.label, move value) }
+        }
     } else if name.starts_with("T") {
         let text = id3_text(coding, b[1..])
         match name {
@@ -111,6 +118,9 @@ priv fn read_frame(name: str, b: [u8], all: bool, mut t: Tags) {
             "TPE1" | "TP1" => set_text(mut t.artist, move text)
             "TALB" | "TAL" => set_text(mut t.album, move text)
             "TPE2" | "TP2" => set_text(mut t.album_artist, move text)
+            "TCON" | "TCO" => set_text(mut t.genre, move text)
+            "TCOM" | "TCM" => set_text(mut t.composer, move text)
+            "TPUB" | "TPB" => set_text(mut t.label, move text)
             "TDRC" | "TYER" | "TYE" => set_text(mut t.year, move text)
             "TRCK" | "TRK" => t.track = first_number(text)
             "TPOS" | "TPA" => t.disc = first_number(text)

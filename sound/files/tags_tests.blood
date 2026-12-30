@@ -120,6 +120,30 @@ test "LRC" {
     assert l == [Line { ms: 250, text: "b c" }, Line { ms: 1000, text: "a" }, Line { ms: 62_500, text: "b c" }]
 }
 
+test "ID3 genre, composer and label come from standard and TXXX frames" {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(frame("TCON", b"\x03Pop"))
+    b.push_bytes(frame("TCOM", b"\x03Yade"))
+    b.push_bytes(frame("TPUB", b"\x03Nava Records"))
+    let t = tags_of(tag(4, 0, b.into_vec()))?
+    assert t.genre == "Pop" && t.composer == "Yade" && t.label == "Nava Records"
+
+    let x = std.bytes.Bytes.new()
+    x.push_bytes(frame("TXXX", b"\x03GENRE\x00Jazz"))
+    x.push_bytes(frame("TXXX", b"\x03COMPOSER\x00Writer"))
+    x.push_bytes(frame("TXXX", b"\x03LABEL\x00Imprint"))
+    let tx = tags_of(tag(3, 0, x.into_vec()))?
+    assert tx.genre == "Jazz" && tx.composer == "Writer" && tx.label == "Imprint"
+
+    // Version 2.2 uses the older three-letter frame names and sizes.
+    let old_bytes = std.bytes.Bytes.new()
+    old_bytes.push_bytes(b"TCO\x00\x00\x05\x00Rock")
+    old_bytes.push_bytes(b"TCM\x00\x00\x05\x00Mina")
+    old_bytes.push_bytes(b"TPB\x00\x00\x09\x00Label 22")
+    let old = tags_of(tag(2, 0, old_bytes.into_vec()))?
+    assert old.genre == "Rock" && old.composer == "Mina" && old.label == "Label 22"
+}
+
 test "damaged files give fewer answers and never a trap" (seed: u64) {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("sound-hurt")?

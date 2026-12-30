@@ -2,9 +2,9 @@
 
 An offline-first music player for Windows, written in [Blood](https://blood-lang.org). Nava is the rewrite of Bloodify on the same architecture and is being built up branch by branch.
 
-**Status: catalog and browse branch.** Nava opens a native window with the six-page shell, speaks English (LTR) and Persian (RTL) with bundled Vazirmatn fonts, and browses its on-disk catalog. The library thread owns the catalog (SQLite with FTS5 through pure-Blood `bsqlite`), answers browse requests over channels, and the Library page lists Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders, opens any group to its tracks, pages results, keeps an Unknown group for empty fields, and works right-to-left in Persian. A provisional `--scan DIR` populates the catalog from a folder of audio files until the real importer arrives.
+**Status: import review branch.** Nava opens a native window with the six-page shell, speaks English (LTR) and Persian (RTL) with bundled Vazirmatn fonts, browses its on-disk catalog, and stages and reviews imports before filing them. The library thread owns the catalog (SQLite with FTS5 through pure-Blood `bsqlite`), answers browse and inbox requests over channels, reads real tags through `sound` plus conservative filename/folder hints, scores candidate confidence, and shows a review queue. The Inbox page stages a folder or single audio file, lets a reviewer edit metadata, reject a candidate (source untouched), or approve it as a Copy or Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Approval re-hashes the source and refuses changed, missing, untitled or duplicate files; content hashes also drive duplicate warnings and idempotent staging. The Library page lists Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders, opens any group to its tracks, pages results, keeps an Unknown group for empty fields, and works right-to-left in Persian.
 
-Not built yet: local playback, drag-and-drop tag import and review, full-text search, playlists, online metadata and downloads, the local recommender, live suggestions and the visualizer. The earlier Bloodify app remains under `app/bloodify` for reference while the rewrite is in progress.
+Not built yet: local playback, full-text search UI, tag write-back, online metadata, playlists, online downloads, the local recommender, live suggestions and the visualizer. Drag-and-drop onto the window is not wired yet because `ui`/`ui.app` exposes no file-drop event; staging is via the Inbox path fields and the CLI. The earlier Bloodify app remains under `app/bloodify` for reference while the rewrite is in progress.
 
 ## Build (Windows)
 
@@ -21,13 +21,17 @@ Run the catalog gate headlessly:
 blood run nava.main -- --probe
 ```
 
-Populate a catalog with the provisional folder scan (file names and formats only; never overwrites existing rows), optionally in a separate data folder:
+Stage and review imports from the command line (optionally in a separate data folder):
 
 ```powershell
-out\Nava\Nava.exe --scan D:\music
-out\Nava\Nava.exe --scan D:\music D:\nava-home
+out\Nava\Nava.exe --import D:\music D:\lib D:\nava-home
+out\Nava\Nava.exe --inbox D:\nava-home
+out\Nava\Nava.exe --approve 1 copy D:\nava-home
+out\Nava\Nava.exe --reject 2 D:\nava-home
 out\Nava\Nava.exe --home D:\nava-home
 ```
+
+The same flow is in the Inbox page: type a source folder or audio file, choose a destination (default `<home>\Music`), stage it, review and edit metadata, then Copy/Move approve or reject.
 
 Check language detection, or force the initial language:
 
@@ -44,7 +48,7 @@ blood test app/nava
 
 ## Layout
 
-- `app/nava`: the new Nava app (window shell, library thread, catalog and browse, provisional scan, i18n/RTL and bundled fonts)
+- `app/nava`: the new Nava app (window shell, library thread, catalog and browse, tag intake and import inbox, i18n/RTL and bundled fonts)
 - `app/bloodify`: the earlier Bloodify app, kept for reference during the rewrite
 - `sound`, `visuals`, `vorbis`, `librespot`, `soloist`: reusable Blood packages carried over from the repository
 

@@ -2,24 +2,35 @@
 
 Nava is an offline-first music player for Windows, written in [Blood](https://blood-lang.org) 0.0.23. It is the rewrite of Bloodify on the same architecture: a pure model with `state` / `on` / `draw`, and threads that talk only through channels.
 
-**Status: catalog and browse branch.** The window shell opens on six pages (Home, Library, Playlists, Inbox, Downloads, Settings), in English (left-to-right) or Persian (right-to-left), with a language switch in the sidebar and on the Settings page. The library thread runs the SQLite + FTS5 catalog gate, opens the real catalog, and answers browse requests over channels; the window never opens SQL. The Library page browses the catalog one facet at a time (Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats, Folders), opens a group to list its tracks, pages long results, and shows an Unknown group when a facet is empty. A provisional folder scan (`--scan DIR`) populates the catalog from file names so browsing can be tried before the real importer lands: it derives only the title (file stem), format and folder and never overwrites an existing row. Playback, tag import/review, full-text search, playlists, downloads and visuals are not built yet. The earlier Bloodify app stays in `app/bloodify` for reference while the rewrite proceeds.
+**Status: import review branch.** The window shell opens on six pages (Home, Library, Playlists, Inbox, Downloads, Settings), in English (left-to-right) or Persian (right-to-left), with a language switch in the sidebar and on the Settings page. The library thread owns the SQLite + FTS5 catalog, answers browse requests over channels, and now runs the import inbox. The Library page browses Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders. The Inbox page stages a folder or a single audio file, identifies each track from real tags plus conservative filename/folder hints, scores its confidence, and shows every candidate in a review queue. A reviewer can edit the metadata, save it, reject the candidate (leaving the source untouched), or approve it as a Copy or a Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Staging uses BLAKE3 content hashes to avoid duplicate pending rows and flags matches against already-staged or approved files; approval re-hashes the source and refuses changed, missing, untitled or duplicate files. Playback, full-text search UI, tag write-back, online metadata, playlists, downloads and visuals are not built yet. The earlier Bloodify app stays in `app/bloodify` for reference while the rewrite proceeds.
 
 ## How it is put together
 
-- `main.blood`: registers the bundled fonts, starts the library thread and runs the window loop. A state change that bumps the browse request number is sent once to the library thread as a `.Browse` order; pages arriving from the thread are applied through `State.hear`, which ignores any answer older than the newest request. A language change is written to `settings.json` beside the loop. The command line (`--probe`, `--scan`, `--home`, `--lang`, `--version`) lives here too.
-- `protocol.blood`: what crosses channels (`ToLibrary`, `News`, `BrowseRequest`, `BrowsePage`) and the plain browse data types (`Facet`, `GroupRow`, `TrackRow`, `BrowseRow`).
-- `state.blood`: everything the window shows, and pure changes to it, including the browse state (facet, group, paging, loading, error) and its transitions.
-- `on.blood`: messages from the window and the pure updates they make.
-- `draw.blood`: the window, drawn from `State` alone. Every label comes from `i18n`; paragraphs are wrapped in logical order and drawn as shaped, visual-order lines, and the root style mirrors the layout for Persian. The Library page draws the facet rail, the breadcrumb/back header, group or track rows, the pager, and loading/empty/error states.
+- `main.blood`: registers the bundled fonts, starts the library thread and runs the window loop. State changes that bump the browse request number or inbox request number become one `.Browse` or `.Inbox` order to the library thread; one-shot staging, edit, approve and reject actions become `.Import`, `.EditImport`, `.ApproveImport` and `.RejectImport`. Answers arrive through `News` and are applied only on the window thread through `State.hear`, which drops stale replies. Language changes are written to `settings.json` beside the loop. The command line (`--probe`, `--import`, `--inbox`, `--approve`, `--reject`, `--home`, `--lang`, `--version`) lives here too.
+- `protocol.blood`: what crosses channels (`ToLibrary`, `News`, `BrowseRequest`, `BrowsePage`, `ImportMode`, `ImportFields`, `ImportRequest`, `ImportSummary`, `InboxRequest`, `InboxPage`, `EditImportRequest`, `ApproveRequest`, `RejectRequest`, `ImportAction`) and the plain browse/import data types.
+- `intake.blood`: reading candidates: tag extraction through `sound`, pure filename/folder heuristics, confidence scoring, BLAKE3 file hashing, audio-file discovery, and safe destination path building. Windows and POSIX separators are both understood.
+- `importer.blood`: `stage_folder` — the library-thread staging pass over a folder or single audio file. It counts found, staged, already-pending, unreadable files and unreadable folders, applies the default destination when none is given, and reports stable error codes.
+- `catalog.blood`: schema version 2 (`tracks`, FTS5 index kept in step by triggers, `imports` review queue with content hashes and statuses), the on-disk gate (`probe`), a v1→v2 migration that keeps tracks and search, `Catalog.groups`/`Catalog.tracks`/`Catalog.browse` for the Library page, and the review operations: `stage_import` (idempotent by content hash), `inbox` (paged pending rows with duplicate detection), `edit_import`, `reject_import`, and `approve_import` (re-hash source, refuse changed/missing/untitled/duplicate files, pick a collision-free path, copy, insert track + update import atomically, and remove the source only for Move). Only the library thread owns a `Catalog`.
+- `state.blood`: everything the window shows, and pure changes to it: browse state, inbox staging fields, paging, selected row and editable draft, one-shot action sequence numbers, notices and stable error codes.
+- `on.blood`: messages from the window (including `ImportSource`, `ImportDest`, `StageImport`, `InboxPrev`/`InboxNext`, `OpenImport`, `SetImportMode`, `ImportDraft`, `SaveImport`, `ApproveImport`, `RejectImport`) and the pure updates they make.
+- `draw.blood`: the window, drawn from `State` alone. Every label comes from `i18n`; paragraphs are wrapped in logical order and drawn as shaped, visual-order lines, and the root style mirrors the layout for Persian. The Library page draws the facet rail, breadcrumb/back header, group or track rows and pager; the Inbox page draws the staging card (source/destination fields, Stage button, counts), the review queue with confidence and duplicate indicators, and the bilingual RTL-safe metadata editor with Copy/Move, Save, Approve and Reject actions. Field placeholders are shaped for Persian.
 - `i18n.blood`: the `Lang` and `Key` catalogues, English and Persian text, count phrases, and the pure locale-tag rules.
 - `visual.blood`: pure Blood shaping of Persian/Arabic letters into presentation forms and UAX #9 reordering through `ui.tokens`; it turns logical text into the visual order `ui` draws.
 - `locale.blood` + `win/locale.c`: the initial language from `NAVA_LANG`, `LC_ALL`, `LC_MESSAGES` or `LANG`, then the Windows UI language and user locale.
 - `settings.blood`: `settings.json` in Nava's folder through `std.json`, with atomic writes.
-- `catalog.blood`: schema version 1 (tracks, FTS5 full-text index kept in step by triggers), the on-disk gate (`probe`) and `Catalog`. `Catalog.groups` groups by one facet (including empty values as the Unknown group, years newest first, albums by album artist), `Catalog.tracks` filters and pages tracks in a stable order, `Catalog.browse` turns either into a `BrowsePage`, and `Catalog.add_scanned` inserts new paths without touching existing rows. Only the library thread owns a `Catalog`.
-- `scan.blood`: the provisional recursive folder scan behind `--scan` (skips hidden entries and symlinks, recognises common audio extensions, derives title/format/folder only).
 - `fonts/`: Vazirmatn Regular, Medium, SemiBold and Bold, under the SIL Open Font License 1.1 (`Vazirmatn-OFL.txt`).
+- `sound` (package): tag reader extended in this branch with genre, composer and label for ID3 (including TXXX keys), MP4, FLAC and WAV INFO.
 
 The five thread kinds Bloodify was built on remain the plan: the window, the library thread, the player, the workers, and the visualizer. Only the window and the library thread exist in this branch.
+
+## Import and review
+
+1. **Stage**: type a folder or single audio path in the Inbox page and press Stage, or run `--import` from the command line. The library thread walks audio files (skipping hidden entries and symlinks), reads tags through `sound`, fills gaps with filename/folder hints, computes a confidence score and a BLAKE3 content hash, and stores a pending row. Nothing in the source folder is moved or renamed during staging. Re-staging the same folder reports already-pending files instead of duplicating them.
+2. **Review**: open a pending row in the Inbox editor. Title, artist, album artist, album, genre, year, label, composer, track and disc are editable; technical fields (source path, destination root, format, folder, duration, confidence, cover flag) stay as staged. Low confidence and duplicate warnings are shown before filing.
+3. **Approve**: choose Copy (default) or Move and approve. The library thread re-hashes the source (refusing a changed or missing file), requires a title and destination, refuses files already filed or staged with the same bytes, chooses a collision-free name (`Title (2).ext` and onward), copies the file, inserts the track and updates the import atomically, then deletes the source only for Move.
+4. **Reject**: marks the row rejected and leaves the source file untouched.
+
+Drag-and-drop of files onto the window is not wired yet: the current `ui`/`ui.app` surface has no file-drop event to hook. Until it does, staging is through the Inbox path fields and the CLI. Tag write-back (updating source tags with review edits and keeping revert history) is also planned, not implemented in this branch.
 
 ## Build and run
 
@@ -48,16 +59,19 @@ blood run nava.main -- --lang              # print the detected language without
 ```powershell
 blood run nava.main -- --probe              # check SQLite + FTS5
 blood run nava.main -- --probe D:\some\dir
-blood run nava.main -- --scan D:\music      # provisional scan into the default catalog
-blood run nava.main -- --scan D:\music D:\nava-home
-blood run nava.main -- --home D:\nava-home  # open the window on another data folder
-blood run nava.main -- --lang               # print the detected language
+blood run nava.main -- --import D:\music D:\lib D:\nava-home   # stage folder/file; DEST and HOME optional
+blood run nava.main -- --inbox D:\nava-home                    # list pending imports; HOME optional
+blood run nava.main -- --approve ID copy D:\nava-home          # approve as copy (default) or move
+blood run nava.main -- --approve ID move D:\nava-home
+blood run nava.main -- --reject ID D:\nava-home                # reject a pending import
+blood run nava.main -- --home D:\nava-home                     # open the window on another data folder
+blood run nava.main -- --lang                                  # print the detected language
 blood run nava.main -- --version
 ```
 
 `--probe` creates and removes a throwaway SQLite database, inserts a probe track, searches it through FTS5, and exits non-zero if SQLite or FTS5 is unusable.
 
-`--scan DIR [HOME]` walks `DIR` recursively and inserts audio files that are not in the catalog yet, printing how many files were found, added and now in the catalog. It is a provisional stand-in for the importer: titles come from file names, other tag fields stay empty until the import branch fills them, and re-scanning never overwrites existing rows. `--home DIR` runs the window with `settings.json` and `catalog.db` in `DIR` instead of `%LOCALAPPDATA%\Nava`.
+`--import SOURCE [DEST] [HOME]` stages every audio file in `SOURCE` (or the single audio file itself). When `DEST` is omitted the staged destination root is `<HOME>/Music` (or `%LOCALAPPDATA%\Nava\Music`). `--inbox [HOME]` lists pending rows with their confidence, metadata and source path. `--approve ID [copy|move] [HOME]` files a pending row with its staged metadata; use the Inbox window editor to change metadata before approving. `--reject ID [HOME]` marks it rejected. `--home DIR` runs the window with `settings.json`, `catalog.db` and the default `Music` destination in `DIR` instead of `%LOCALAPPDATA%\Nava`.
 
 Tests:
 
@@ -65,10 +79,10 @@ Tests:
 blood test app/nava
 ```
 
-They cover the catalog gate (both in memory and on the real disk), the catalog methods, grouping/filtering/paging and triggers, the scan's insert-only behaviour, browse state transitions and stale-page handling, the message loop between the library thread and the window (including real browse requests and answers), every translation key and count phrase in both languages, locale detection, settings round-trips, and Persian shaping/reordering.
+They cover the catalog gate (both in memory and on the real disk), v1→v2 migration preserving tracks/FTS, catalog methods, grouping/filtering/paging and triggers, tag/filename/folder heuristics, confidence, Windows/POSIX path handling, destination sanitizing and collision naming, staging idempotence, duplicate detection, edit/reject/approve copy+move, changed/missing/untitled source errors, inbox state transitions and stale answers, the message loop between the library thread and the window (browse, import, review and file over real channels), every translation key and count phrase in both languages, locale detection, settings round-trips, and Persian shaping/reordering.
 
 ## Where it keeps things
 
-`%LOCALAPPDATA%\Nava` unless `--home` is given. It holds `settings.json` and, once the catalog opens, `catalog.db` (SQLite with an FTS5 index). The gate's throwaway database is created beside it and removed after the check. Caches and downloaded metadata arrive in later branches.
+`%LOCALAPPDATA%\Nava` unless `--home` is given. It holds `settings.json` and, once the catalog opens, `catalog.db` (SQLite with an FTS5 index). The gate's throwaway database is created beside it and removed after the check. Approved files go under `<data folder>\Music` by default, organized as `Album Artist\Album\NN - Title.ext`. Caches and downloaded metadata arrive in later branches.
 
 Nava has no telemetry, no account requirement and no network traffic in this branch.

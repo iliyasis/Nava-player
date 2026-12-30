@@ -1,0 +1,104 @@
+/// Staging a folder or single audio file into the review inbox. Only the library thread calls
+/// this: the window asks over its channel and gets one summary back.
+namespace nava
+
+/// Walks `req.source`, reads tags and heuristics for each audio file, and stages every candidate.
+/// `default_dest` is used when the request leaves `dest_root` empty. One unreadable file is
+/// counted and skipped; a catalog error stops staging and is reported on the summary.
+pub fn stage_folder(mut cat: Catalog, req: ImportRequest, default_dest: str) -> ImportSummary needs { std.sys.Fs } {
+    let source = req.source.trim().clone()
+    let dest = if req.dest_root.trim().is_empty() {
+        default_dest.trim().clone()
+    } else {
+        req.dest_root.trim().clone()
+    }
+    let out = ImportSummary { source: source.clone(), dest_root: dest.clone() }
+    if source.is_empty() { out.error = "source-empty".clone(); return out }
+    if !(std.sys.Fs.exists(source.clone()) ?? false) {
+        out.error = "source-missing".clone()
+        return out
+    }
+
+    // A single audio file is accepted as well as a folder.
+    let files: Vec<str> = []
+    if is_audio_name(source.clone()) {
+        files.push(source.clone())
+        out.found = 1
+    } else {
+        let (found, unread) = collect_import_files(source.clone())
+        out.unread_dirs = unread
+        let n = found.len()
+        out.found = n
+        files = found
+    }
+
+    let db_error = ""
+    let stopped = try {
+        for path in move files {
+            let extracted = inspect_file(path.clone(), dest.clone())
+            if extracted is .Some(item) {
+                let (id, inserted) = cat.stage_import(item.fields, item.content_hash)?
+                let _ = id
+                if inserted { out.staged += 1 } else { out.already_pending += 1 }
+            } else {
+                out.unreadable += 1
+            }
+        }
+        false
+    } catch { e => {
+        db_error = "catalog: ${e}"
+        true
+    } }
+    if stopped {
+        out.error = db_error.clone()
+    } else if out.found == 0 && out.unread_dirs > 0 {
+        out.error = "source-unreadable".clone()
+    }
+    out
+}
+
+test "staging a folder writes candidates once and applies the default destination" {
+    provide { std.sys.MemFs } {
+        let _ = std.sys.Fs.make_dir_all("/in/Album")?
+        let _ = std.sys.Fs.make_dir_all("/in/loose")?
+        let _ = std.sys.Fs.make_dir_all("/other")?
+        let _ = std.sys.Fs.write("/in/Album/01 - Parisa - Nava.mp3", std.bytes.of_str("one"))?
+        let _ = std.sys.Fs.write("/in/loose/quiet.flac", std.bytes.of_str("two"))?
+        let _ = std.sys.Fs.write("/in/notes.txt", std.bytes.of_str("notes"))?
+        let _ = std.sys.Fs.write("/other/Single.wav", std.bytes.of_str("three"))?
+
+        let db = bsqlite.Database.open_memory([], .Exclusive)?
+        let cat = Catalog { db: move db }
+        defer Catalog.close(move cat)
+        apply_schema(mut cat.db)?
+
+        let first = stage_folder(mut cat, ImportRequest { source: "/in", dest_root: "/lib" }, "/default")
+        assert first.error.is_empty() && first.dest_root == "/lib"
+        assert first.found == 2 && first.staged == 2 && first.already_pending == 0
+        assert first.unreadable == 0 && first.unread_dirs == 0
+        let page = cat.inbox(InboxRequest { req: 1, offset: 0, limit: 10 })
+        assert page.total == 2 && page.rows.len() == 2 && page.error.is_empty()
+        // Newest first: quiet.flac was staged second; Nava first.
+        assert page.rows[0].fields.title == "quiet" && page.rows[0].fields.format == "flac"
+        assert page.rows[1].fields.title == "Nava" && page.rows[1].fields.artist == "Parisa"
+        assert page.rows[1].fields.track == 1 && page.rows[1].fields.album == "Album"
+        assert page.rows[1].fields.format == "mp3" && page.rows[1].fields.source_path.ends_with("01 - Parisa - Nava.mp3")
+        assert page.rows[0].fields.dest_root == "/lib" && page.rows[1].fields.dest_root == "/lib"
+
+        let again = stage_folder(mut cat, ImportRequest { source: "/in", dest_root: "/lib" }, "/default")
+        assert again.error.is_empty() && again.found == 2 && again.staged == 0 && again.already_pending == 2
+        assert cat.inbox(InboxRequest { req: 2, offset: 0, limit: 10 }).total == 2
+
+        let single = stage_folder(mut cat, ImportRequest { source: "/other/Single.wav", dest_root: "" }, "/default")
+        assert single.error.is_empty() && single.found == 1 && single.staged == 1 && single.dest_root == "/default"
+        let after = cat.inbox(InboxRequest { req: 3, offset: 0, limit: 10 })
+        assert after.total == 3 && after.rows[0].fields.title == "Single"
+        assert after.rows[0].fields.dest_root == "/default" && after.rows[0].fields.format == "wav"
+
+        let missing = stage_folder(mut cat, ImportRequest { source: "/missing", dest_root: "" }, "/default")
+        assert missing.error == "source-missing" && missing.found == 0
+        let empty = stage_folder(mut cat, ImportRequest { source: "   ", dest_root: "" }, "/default")
+        assert empty.error == "source-empty"
+        assert cat.inbox(InboxRequest { req: 4, offset: 0, limit: 10 }).total == 3
+    }
+}

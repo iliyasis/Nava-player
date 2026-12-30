@@ -38,6 +38,9 @@ pub struct Tags {
     pub artist: str = ""
     pub album: str = ""
     pub album_artist: str = ""
+    pub genre: str = ""
+    pub composer: str = ""
+    pub label: str = ""
     pub year: str = ""
     pub track: u64 = 0
     pub disc: u64 = 0

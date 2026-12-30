@@ -105,10 +105,153 @@ pub struct BrowsePage {
     pub error: str = ""
 }
 
+/// How an approved import reaches the library folder. `Copy` leaves the source in place;
+/// `Move` removes it only after the copy is safely filed and recorded in the catalog.
+@derive(Copy, Eq)
+pub enum ImportMode {
+    Copy
+    Move
+}
+
+/// The metadata an import candidate carries into review and, once approved, into the catalog.
+/// Empty strings and zeros mean the file and its heuristics did not say.
+pub struct ImportFields {
+    pub source_path: str = ""
+    /// Destination library folder chosen when the file was staged; empty means Nava's default.
+    pub dest_root: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub album_artist: str = ""
+    pub album: str = ""
+    pub genre: str = ""
+    pub year: u64 = 0
+    pub label: str = ""
+    pub composer: str = ""
+    pub format: str = ""
+    /// The source folder, where the file was read from.
+    pub folder: str = ""
+    pub track: u64 = 0
+    pub disc: u64 = 0
+    pub duration_ms: u64 = 0
+    /// 0..100, from tags, heuristics and available details.
+    pub confidence: u64 = 0
+    pub has_cover: bool = false
+}
+
+/// An independent copy of review fields, for drafts and repeated destination probes.
+pub fn copy_fields(f: ImportFields) -> ImportFields {
+    ImportFields {
+        source_path: f.source_path.clone(),
+        dest_root: f.dest_root.clone(),
+        title: f.title.clone(),
+        artist: f.artist.clone(),
+        album_artist: f.album_artist.clone(),
+        album: f.album.clone(),
+        genre: f.genre.clone(),
+        year: f.year,
+        label: f.label.clone(),
+        composer: f.composer.clone(),
+        format: f.format.clone(),
+        folder: f.folder.clone(),
+        track: f.track,
+        disc: f.disc,
+        duration_ms: f.duration_ms,
+        confidence: f.confidence,
+        has_cover: f.has_cover,
+    }
+}
+
+/// One staged file as the Inbox shows it.
+pub struct ImportRow {
+    pub id: u64 = 0
+    pub fields: ImportFields = ImportFields {}
+    /// `pending`, `approved` or `rejected`.
+    pub status: str = ""
+    /// The catalog path or earlier pending file with the same content, when one exists.
+    pub duplicate_of: str = ""
+    /// Where the file was filed after approval.
+    pub resolved_path: str = ""
+}
+
+/// A folder staged for review. Empty `dest_root` means `<Nava folder>/Music`.
+pub struct ImportRequest {
+    pub source: str = ""
+    pub dest_root: str = ""
+}
+
+/// What staging one folder found and wrote to the inbox.
+pub struct ImportSummary {
+    pub source: str = ""
+    pub dest_root: str = ""
+    pub found: u64 = 0
+    pub staged: u64 = 0
+    pub already_pending: u64 = 0
+    pub unreadable: u64 = 0
+    pub unread_dirs: u64 = 0
+    pub error: str = ""
+}
+
+/// One page of pending imports. `total` counts pending rows; `approved` and `rejected` count
+/// resolved history.
+pub struct InboxRequest {
+    pub req: u64 = 0
+    pub offset: u64 = 0
+    pub limit: u64 = 10
+}
+
+pub struct InboxPage {
+    pub req: u64 = 0
+    pub offset: u64 = 0
+    pub total: u64 = 0
+    pub approved: u64 = 0
+    pub rejected: u64 = 0
+    pub rows: Vec<ImportRow> = []
+    pub error: str = ""
+}
+
+/// Saves manual metadata edits on a pending import.
+pub struct EditImportRequest {
+    pub id: u64 = 0
+    pub fields: ImportFields = ImportFields {}
+}
+
+/// Approves a pending import and files it. The current edited fields travel with the approval so
+/// edits are never lost when the user clicks Approve without saving first.
+pub struct ApproveRequest {
+    pub id: u64 = 0
+    pub mode: ImportMode = .Copy
+    pub fields: ImportFields = ImportFields {}
+}
+
+/// Rejects a pending import; the source file is left untouched.
+pub struct RejectRequest {
+    pub id: u64 = 0
+}
+
+/// The answer to an approve, reject or edit action. `error` is empty on success; otherwise it is
+/// a stable code (`title`, `source-missing`, `duplicate:<path>`, `catalog:...`, `io:...`,
+/// `not-found`, `not-pending`) that the UI translates without losing its detail.
+pub struct ImportAction {
+    pub id: u64 = 0
+    pub ok: bool = false
+    pub path: str = ""
+    pub error: str = ""
+}
+
 /// Orders from the window to the library thread.
 pub enum ToLibrary {
     /// Ask for one page of the library.
     Browse(BrowseRequest)
+    /// Walk a folder, read tags and heuristics, and stage every audio file for review.
+    Import(ImportRequest)
+    /// Ask for one page of the pending review inbox.
+    Inbox(InboxRequest)
+    /// Save edits on a pending import.
+    EditImport(EditImportRequest)
+    /// File a pending import after review.
+    ApproveImport(ApproveRequest)
+    /// Reject a pending import.
+    RejectImport(RejectRequest)
     /// Stop after the current order; the window is closing.
     Quit
 }
@@ -118,4 +261,10 @@ pub enum News {
     Catalog { ok: bool, fts: bool, tracks: u64, sqlite: str, detail: str }
     /// One page of the library, tagged with the request it answers.
     Page(BrowsePage)
+    /// A staged folder is now waiting in the inbox.
+    Imported(ImportSummary)
+    /// One page of pending review items, tagged with the request it answers.
+    Inbox(InboxPage)
+    /// The result of an edit, approval or rejection.
+    ImportDone(ImportAction)
 }

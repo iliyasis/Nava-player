@@ -54,6 +54,7 @@ priv fn read_mp4_item(mut r: Reader, fd: std.os.Fd, name: u64, body: u64, stop: 
     let words = name == 0xA96C_7972 // (c)lyr
     let known = cover || words
         || name == 0xA96E_616D || name == 0xA941_5254 || name == 0xA961_6C62 || name == 0x6141_5254
+        || name == 0xA967_656E || name == 0xA977_7274 || name == 0xA970_7562
         || name == 0xA964_6179 || name == 0x7472_6B6E || name == 0x6469_736B
     if !known || stop - body <= 16 || !fetch(mut r, fd, body, 16)? || got(r, body, 16)[4..8] != b"data" { return }
     if cover && !r.all {
@@ -70,6 +71,9 @@ priv fn read_mp4_item(mut r: Reader, fd: std.os.Fd, name: u64, body: u64, stop: 
         0xA961_6C62 => set_text(mut t.album, utf8(b))
         0x6141_5254 => set_text(mut t.album_artist, utf8(b))
         0xA964_6179 => set_text(mut t.year, utf8(b))
+        0xA967_656E => set_text(mut t.genre, utf8(b))
+        0xA977_7274 => set_text(mut t.composer, utf8(b))
+        0xA970_7562 => set_text(mut t.label, utf8(b))
         0xA96C_7972 => set_text(mut t.lyrics, utf8(b))
         0x7472_6B6E => if b.len() >= 4 { t.track = be16(b, 2) }
         0x6469_736B => if b.len() >= 4 { t.disc = be16(b, 2) }
@@ -138,6 +142,9 @@ priv fn read_comments(b: [u8], all: bool, mut t: Tags) {
             "ARTIST" => if t.artist.is_empty() { t.artist = value.trim() } else { t.artist.push(", ${value.trim()}") }
             "ALBUM" => set_text(mut t.album, move value)
             "ALBUMARTIST" | "ALBUM ARTIST" => set_text(mut t.album_artist, move value)
+            "GENRE" => set_text(mut t.genre, move value)
+            "COMPOSER" => set_text(mut t.composer, move value)
+            "LABEL" | "ORGANIZATION" | "PUBLISHER" => set_text(mut t.label, move value)
             "DATE" | "YEAR" => set_text(mut t.year, move value)
             "TRACKNUMBER" => t.track = first_number(value)
             "DISCNUMBER" => t.disc = first_number(value)
@@ -192,6 +199,9 @@ priv fn read_info(b: [u8], mut t: Tags) {
             "INAM" => set_text(mut t.title, move value)
             "IART" => set_text(mut t.artist, move value)
             "IPRD" => set_text(mut t.album, move value)
+            "IGNR" => set_text(mut t.genre, move value)
+            "IWRI" | "IMUS" => set_text(mut t.composer, move value)
+            "IPUB" => set_text(mut t.label, move value)
             "ICRD" => set_text(mut t.year, move value)
             "IPRT" | "ITRK" => t.track = first_number(value)
             _ => {}

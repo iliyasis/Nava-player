@@ -237,7 +237,7 @@ fn duration_text(ms: u64) -> str {
     "${m}:${tail}"
 }
 
-fn lib_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+fn lib_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     v.col(key, ui.Box {
         w: .Hug,
         h: .Hug,
@@ -249,7 +249,7 @@ fn lib_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
             radius: 8.0,
         }),
     }) { v =>
-        v.on_click(msg)
+        v.on_click(move msg)
         v.text("t", label, v.style(tsf(13.0, TEXT, FACE_MEDIUM)))
     }
 }
@@ -327,6 +327,379 @@ fn lib_group_row(mut v: ui.View<Msg>, s: State, ix: u64) {
             }
         }
         .Track(_) => {}
+    }
+}
+
+const RED_BG: u32 = 0x3a1c22
+
+/// Which state field an Inbox text box edits.
+@derive(Copy)
+enum FieldTarget {
+    Source
+    Dest
+    Draft(ImportField)
+}
+
+fn field_msg(target: FieldTarget, move text: str) -> Msg {
+    match target {
+        .Source => .ImportSource(text)
+        .Dest => .ImportDest(text)
+        .Draft(field) => .ImportDraft(field, text)
+    }
+}
+
+fn inbox_text_field(mut v: ui.View<Msg>, s: State, key: str, label: Key, target: FieldTarget, value: str) {
+    // `ui` paints field hints as raw runs, so the empty-state label is shaped here.
+    let placeholder = visual(s.lang.text(label), s.lang.rtl())
+    let font = ui.Font.aligned(13.5, FACE, .Left)
+    let style = v.style(ui.Style {
+        bg: .Some(ink(SIDE)),
+        color: .Some(ink(TEXT)),
+        caret_ink: .Some(ink(GOLD)),
+        border_w: 1.0,
+        border: .Some(ink(LINE)),
+        radius: 8.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+        direction: s.lang.direction(),
+    })
+    v.col("wrap-${key}", ui.Box { w: .Fill, gap: 4.0 }) { v =>
+        v.text("fl", t(s, label), v.style(ts(11.5, DIM)))
+        v.field(key, placeholder, value, ui.FieldSpec {
+            w: .Fill,
+            h: .Fixed { pt: 32.0 },
+            font: .Some(font),
+            style,
+        }, { move text => field_msg(target, text) })
+    }
+}
+
+fn inbox_tone_button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, fill: u32, fg: u32, move msg: Msg) {
+    let hover = if fill == RAISED || fill == SIDE { HOVER } else { fill }
+    let bg = if enabled { fill } else { SIDE }
+    let fg_color = if enabled { fg } else { FAINT }
+    v.col(key, ui.Box {
+        w: .Hug,
+        h: .Hug,
+        pad: ui.Insets.xy(14.0, 8.0),
+        style: v.style(ui.Style {
+            bg: .Some(ink(bg)),
+            hover_bg: .Some(ink(if enabled { hover } else { SIDE })),
+            pressed_bg: .Some(ink(LINE)),
+            radius: 8.0,
+        }),
+    }) { v =>
+        if enabled { v.on_click(move msg) }
+        v.text("t", label, v.style(tsf(13.0, fg_color, FACE_MEDIUM)))
+    }
+}
+
+fn confidence_color(score: u64) -> u32 {
+    if score >= 70 { TEAL } else if score >= 40 { GOLD } else { RED }
+}
+
+fn confidence_key(score: u64) -> Key {
+    if score >= 70 { .InboxConfHigh } else if score >= 40 { .InboxConfMedium } else { .InboxConfLow }
+}
+
+fn opt_num(n: u64) -> str {
+    if n == 0 { "" } else { "${n}" }
+}
+
+/// Turns the library thread's stable error codes into one readable sentence.
+fn action_error_logical(s: State, code: str) -> str {
+    if code == "source-empty" { return s.lang.text(.ErrSourceEmpty) }
+    if code == "source-missing" { return s.lang.text(.ErrSourceMissing) }
+    if code == "source-unreadable" { return s.lang.text(.ErrSourceUnreadable) }
+    if code == "title" { return s.lang.text(.ErrTitleRequired) }
+    if code == "dest" { return s.lang.text(.ErrDestMissing) }
+    if code == "dest-exhausted" { return s.lang.text(.ErrDestExhausted) }
+    if code == "source-changed" { return s.lang.text(.ErrSourceChanged) }
+    if code == "io:source-unreadable" { return s.lang.text(.ErrSourceUnreadable) }
+    if code == "io:copy-failed" { return s.lang.text(.ErrCopyFailed) }
+    if code == "not-found" { return s.lang.text(.ErrNotFound) }
+    if code == "not-pending" { return s.lang.text(.ErrNotPending) }
+    if code == "catalog is unavailable" { return s.lang.text(.ErrUnavailable) }
+    if code.starts_with("duplicate:") {
+        return "${s.lang.text(.ErrDuplicate)}: ${code[10..].clone()}"
+    }
+    if code.starts_with("catalog:") {
+        return "${s.lang.text(.ErrCatalog)} ${code[8..].trim()}"
+    }
+    if code.starts_with("io:") {
+        return "${s.lang.text(.ErrIo)} ${code[3..].trim()}"
+    }
+    code.clone()
+}
+
+fn notice_logical(s: State) -> str {
+    let base = match s.inbox.notice {
+        .None => ""
+        .Staged => s.lang.text(.NoticeStaged)
+        .Saved => s.lang.text(.NoticeSaved)
+        .Approved => s.lang.text(.NoticeApproved)
+        .Rejected => s.lang.text(.NoticeRejected)
+    }
+    if s.inbox.notice is .Staged {
+        let m = s.inbox.last_summary
+        let line = "${base} ${s.lang.text(.InboxFound)} ${m.found} · ${s.lang.text(.InboxStagedCount)} ${m.staged} · ${s.lang.text(.InboxAlready)} ${m.already_pending}"
+        if m.unreadable > 0 {
+            return "${line} · ${s.lang.text(.InboxUnreadableCount)} ${m.unreadable}"
+        }
+        return line
+    }
+    if s.inbox.notice is .Approved && !s.inbox.notice_detail.is_empty() {
+        return "${base} ${s.inbox.notice_detail}"
+    }
+    base
+}
+
+fn selected_duplicate(s: State) -> str {
+    for row in s.inbox.rows {
+        if row.id == s.inbox.selected { return row.duplicate_of.clone() }
+    }
+    ""
+}
+
+fn inbox_row(mut v: ui.View<Msg>, s: State, ix: u64) {
+    let id = s.inbox.rows[ix].id
+    let active = id == s.inbox.selected
+    let confidence = s.inbox.rows[ix].fields.confidence
+    let color = confidence_color(confidence)
+    let title = if s.inbox.rows[ix].fields.title.trim().is_empty() {
+        t(s, .InboxUntitled)
+    } else {
+        vt(s, s.inbox.rows[ix].fields.title.clone())
+    }
+    let artist = if s.inbox.rows[ix].fields.artist.trim().is_empty() {
+        s.lang.text(.LibUnknown)
+    } else {
+        s.inbox.rows[ix].fields.artist.clone()
+    }
+    let meta = artist
+    if !s.inbox.rows[ix].fields.album.trim().is_empty() {
+        meta = "${meta} · ${s.inbox.rows[ix].fields.album}"
+    }
+    let duplicate = !s.inbox.rows[ix].duplicate_of.is_empty()
+    v.col("irow-${id}", ui.Box {
+        w: .Fill,
+        pad: ui.Insets.all(10.0),
+        gap: 3.0,
+        style: v.style(ui.Style {
+            bg: .Some(ink(if active { RAISED } else { SIDE })),
+            hover_bg: .Some(ink(HOVER)),
+            pressed_bg: .Some(ink(LINE)),
+            radius: 10.0,
+            border_w: if active { 1.0 } else { 0.0 },
+            border: .Some(ink(if active { GOLD } else { SIDE })),
+        }),
+    }) { v =>
+        v.on_click(.OpenImport(id))
+        v.row("top", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { v =>
+            v.text_box("title", title, .Fill, .Hug, v.style(tsf(13.5, TEXT, FACE_MEDIUM)))
+            v.text("score", vt(s, "${confidence}%"), v.style(tsf(11.5, color, FACE_MEDIUM)))
+        }
+        v.text_box("meta", vt(s, meta), .Fill, .Hug, v.style(ts(11.5, DIM)))
+        v.text_box("conf", t(s, confidence_key(confidence)), .Fill, .Hug, v.style(ts(11.0, color)))
+        if duplicate {
+            v.text_box("dup", t(s, .InboxDup), .Fill, .Hug, v.style(ts(11.0, RED)))
+        }
+    }
+}
+
+fn inbox_editor(mut v: ui.View<Msg>, s: State, width: f32) {
+    if s.inbox.selected == 0 {
+        v.col("i-none", ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 24.0) }) { v =>
+            para(mut v, s, "hint", s.lang.text(.InboxSelect), 13.5, DIM, FACE, width)
+        }
+        return
+    }
+    let dup = selected_duplicate(s)
+    let can_approve = !s.inbox.busy && dup.is_empty()
+    v.row("i-ed-head", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
+        v.col("i-ed-title", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+            v.text("k", t(s, .InboxReviewTitle), v.style(tsf(12.0, TEAL, FACE_MEDIUM)))
+            v.text_box("id", vt(s, "#${s.inbox.selected}"), .Fill, .Hug, v.style(ts(11.5, FAINT)))
+        }
+        if s.inbox.draft_dirty {
+            v.text("dirty", t(s, .InboxUnsaved), v.style(ts(11.5, GOLD)))
+        }
+        if s.inbox.busy {
+            v.text("busy", t(s, .InboxWorking), v.style(ts(11.5, DIM)))
+        }
+    }
+
+    v.col("i-src", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+        v.text("l", t(s, .InboxSourcePath), v.style(ts(11.0, FAINT)))
+        v.text_box("v", vt(s, s.inbox.draft.source_path), .Fill, .Hug, v.style(ts(11.5, DIM)))
+    }
+    v.col("i-dst", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+        v.text("l", t(s, .InboxDestRoot), v.style(ts(11.0, FAINT)))
+        v.text_box("v", vt(s, s.inbox.draft.dest_root), .Fill, .Hug, v.style(ts(11.5, DIM)))
+    }
+    if !dup.is_empty() {
+        v.col("i-dup", ui.Box {
+            w: .Fill,
+            pad: ui.Insets.all(10.0),
+            gap: 3.0,
+            style: v.style(ui.Style { bg: .Some(ink(RED, 0.10)), radius: 8.0 }),
+        }) { v =>
+            v.text("t", t(s, .InboxDup), v.style(tsf(12.0, RED, FACE_MEDIUM)))
+            v.text_box("p", vt(s, "${s.lang.text(.InboxDupOf)}: ${dup}"), .Fill, .Hug, v.style(ts(11.5, DIM)))
+        }
+    }
+
+    inbox_text_field(mut v, s, "d-${s.inbox.selected}-title", .InboxFieldTitle, .Draft(.Title), s.inbox.draft.title)
+    v.row("i-r1", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { v =>
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-artist", .InboxFieldArtist, .Draft(.Artist), s.inbox.draft.artist)
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-albumartist", .InboxFieldAlbumArtist, .Draft(.AlbumArtist), s.inbox.draft.album_artist)
+    }
+    v.row("i-r2", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { v =>
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-album", .InboxFieldAlbum, .Draft(.Album), s.inbox.draft.album)
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-genre", .InboxFieldGenre, .Draft(.Genre), s.inbox.draft.genre)
+    }
+    v.row("i-r3", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { v =>
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-year", .InboxFieldYear, .Draft(.Year), opt_num(s.inbox.draft.year))
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-label", .InboxFieldLabel, .Draft(.Label), s.inbox.draft.label)
+    }
+    v.row("i-r4", ui.Box { w: .Fill, gap: 10.0, align: .Start }) { v =>
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-composer", .InboxFieldComposer, .Draft(.Composer), s.inbox.draft.composer)
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-track", .InboxFieldTrack, .Draft(.Track), opt_num(s.inbox.draft.track))
+        inbox_text_field(mut v, s, "d-${s.inbox.selected}-disc", .InboxFieldDisc, .Draft(.Disc), opt_num(s.inbox.draft.disc))
+    }
+
+    v.row("i-mode", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
+        v.col("i-mode-label", ui.Box { w: .Fill }) { v =>
+            v.text("l", t(s, .InboxModeLabel), v.style(ts(11.5, DIM)))
+        }
+        let copy_active = s.inbox.mode is .Copy
+        let move_active = s.inbox.mode is .Move
+        inbox_tone_button(mut v, "i-copy", t(s, .InboxModeCopy), !s.inbox.busy,
+            if copy_active { GOLD } else { RAISED }, if copy_active { BG } else { DIM }, .SetImportMode(.Copy))
+        inbox_tone_button(mut v, "i-move", t(s, .InboxModeMove), !s.inbox.busy,
+            if move_active { GOLD } else { RAISED }, if move_active { BG } else { DIM }, .SetImportMode(.Move))
+    }
+
+    v.row("i-actions", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
+        inbox_tone_button(mut v, "i-save", t(s, .InboxSave), !s.inbox.busy, RAISED, TEXT, .SaveImport)
+        inbox_tone_button(mut v, "i-approve", t(s, .InboxApprove), can_approve, GOLD, BG, .ApproveImport)
+        inbox_tone_button(mut v, "i-reject", t(s, .InboxReject), !s.inbox.busy, RED_BG, RED, .RejectImport)
+    }
+}
+
+fn inbox_page(mut v: ui.View<Msg>, s: State, inner: f32) {
+    let pad_inner = inner - 36.0
+    let card_w = inner - 32.0
+    v.col("inbox", ui.Box { w: .Fill, gap: 14.0 }) { v =>
+        // Stage card: type a path and send it to the library thread's inbox.
+        v.col("stage-card", ui.Box {
+            w: .Fill,
+            pad: ui.Insets.all(18.0),
+            gap: 12.0,
+            style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }),
+        }) { v =>
+            v.row("stage-head", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                v.col("stage-titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
+                    v.text("t", t(s, .InboxStageTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
+                    para(mut v, s, "h", s.lang.text(.InboxStageHint), 13.0, DIM, FACE, pad_inner - 280.0)
+                }
+                v.row("stats", ui.Box { gap: 10.0, align: .Center }) { v =>
+                    v.text("pending", vt(s, "${s.inbox.total} ${s.lang.text(.InboxPending)}"), v.style(tsf(12.5, GOLD, FACE_MEDIUM)))
+                    v.text("approved", vt(s, "${s.inbox.approved} ${s.lang.text(.InboxApproved)}"), v.style(ts(12.5, TEAL)))
+                    v.text("rejected", vt(s, "${s.inbox.rejected} ${s.lang.text(.InboxRejected)}"), v.style(ts(12.5, DIM)))
+                }
+            }
+            inbox_text_field(mut v, s, "inbox-source", .InboxSource, .Source, s.inbox.source)
+            v.row("stage-row", ui.Box { w: .Fill, gap: 10.0, align: .End }) { v =>
+                inbox_text_field(mut v, s, "inbox-dest", .InboxDest, .Dest, s.inbox.dest)
+                let stage_label = if s.inbox.staging { t(s, .InboxStaging) } else { t(s, .InboxStage) }
+                inbox_tone_button(mut v, "inbox-stage-btn", stage_label, !s.inbox.staging, GOLD, BG, .StageImport)
+            }
+            if !s.inbox.action_error.is_empty() {
+                v.col("i-err", ui.Box {
+                    w: .Fill,
+                    pad: ui.Insets.all(12.0),
+                    gap: 4.0,
+                    style: v.style(ui.Style { bg: .Some(ink(RED, 0.10)), radius: 10.0 }),
+                }) { v =>
+                    v.text("t", t(s, .InboxActionFailed), v.style(tsf(12.5, RED, FACE_MEDIUM)))
+                    para(mut v, s, "d", action_error_logical(s, s.inbox.action_error), 12.5, DIM, FACE, pad_inner - 24.0)
+                }
+            } else if !(s.inbox.notice is .None) {
+                v.col("i-note", ui.Box {
+                    w: .Fill,
+                    pad: ui.Insets.all(12.0),
+                    style: v.style(ui.Style { bg: .Some(ink(TEAL, 0.10)), radius: 10.0 }),
+                }) { v =>
+                    para(mut v, s, "d", notice_logical(s), 12.5, TEAL, FACE, pad_inner - 24.0)
+                }
+            }
+        }
+
+        // Review queue and selected draft.
+        v.col("queue-card", ui.Box {
+            w: .Fill,
+            pad: ui.Insets.all(16.0),
+            gap: 12.0,
+            style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }),
+        }) { v =>
+            v.row("q-head", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                v.col("q-titles", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                    v.text("t", t(s, .InboxReviewTitle), v.style(tsf(16.0, TEXT, FACE_SEMIBOLD)))
+                    if s.inbox.loading {
+                        v.text("l", t(s, .InboxLoading), v.style(ts(11.5, DIM)))
+                    }
+                }
+                if !s.inbox.loading && s.inbox.error.is_empty() {
+                    v.text("count", vt(s, "${s.inbox.total} ${s.lang.text(.InboxPending)}"), v.style(ts(12.0, FAINT)))
+                }
+            }
+            if !s.inbox.error.is_empty() {
+                v.col("q-err", ui.Box {
+                    w: .Fill,
+                    pad: ui.Insets.all(14.0),
+                    gap: 6.0,
+                    style: v.style(ui.Style { bg: .Some(ink(RED, 0.10)), radius: 12.0 }),
+                }) { v =>
+                    v.text("t", t(s, .InboxError), v.style(tsf(15.0, RED, FACE_SEMIBOLD)))
+                    v.text_box("d", vt(s, s.inbox.error), .Fill, .Hug, v.style(ts(12.0, DIM)))
+                }
+            } else if s.inbox.loading && s.inbox.rows.is_empty() {
+                v.text("loading", t(s, .InboxLoading), v.style(ts(14.0, DIM)))
+            } else if s.inbox.total == 0 {
+                v.col("q-empty", ui.Box { w: .Fill, pad: ui.Insets.xy(4.0, 16.0), gap: 8.0 }) { v =>
+                    v.text("t", t(s, .InboxEmptyTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
+                    para(mut v, s, "b", s.lang.text(.InboxEmptyNote), 13.0, DIM, FACE, card_w - 32.0)
+                }
+            } else {
+                let list_w = if inner < 700.0 { 230.0 } else { 300.0 }
+                let editor_w = inner - 32.0 - list_w - 14.0
+                v.row("q-body", ui.Box { w: .Fill, gap: 14.0, align: .Start }) { v =>
+                    v.col("q-list", ui.Box { w: .Fixed { pt: list_w }, gap: 8.0 }) { v =>
+                        let n = s.inbox.rows.len()
+                        for ix in 0..n { inbox_row(mut v, s, ix) }
+                        let pages = s.inbox.page_count()
+                        if pages > 1 {
+                            let page = s.inbox.offset / s.inbox.limit + 1
+                            v.row("i-pager", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
+                                if page > 1 { lib_button(mut v, "i-prev", t(s, .LibPrev), .InboxPrev) }
+                                v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
+                                v.text("at", vt(s, "${page} ${s.lang.text(.LibOf)} ${pages}"), v.style(ts(11.5, FAINT)))
+                                v.col("grow2", ui.Box { w: .Fill }) { v => v.space() }
+                                if page < pages { lib_button(mut v, "i-next", t(s, .LibNext), .InboxNext) }
+                            }
+                        }
+                    }
+                    v.col("q-editor", ui.Box {
+                        w: .Fill,
+                        pad: ui.Insets.all(14.0),
+                        gap: 10.0,
+                        style: v.style(ui.Style { bg: .Some(ink(SIDE)), radius: 12.0 }),
+                    }) { v =>
+                        inbox_editor(mut v, s, editor_w - 28.0)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -428,7 +801,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
         .Settings => language_card(mut v, s, inner)
         .Library => library_card(mut v, s, inner)
         .Playlists => placeholder(mut v, s, .Playlists, inner)
-        .Inbox => placeholder(mut v, s, .Inbox, inner)
+        .Inbox => inbox_page(mut v, s, inner)
         .Downloads => placeholder(mut v, s, .Downloads, inner)
     }
 }

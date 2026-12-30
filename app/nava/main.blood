@@ -31,13 +31,14 @@ fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.C
         serve_unavailable(inbox, news)
         return
     } }
-    serve_catalog(mut opened, inbox, news)
+    let default_dest = std.path.join(dir.clone(), "Music")
+    serve_catalog(mut opened, inbox, news, default_dest)
     Catalog.close(move opened)
 }
 
-/// Answers page requests from an open catalog. Never fails the thread: a bad query becomes an
-/// error on its page.
-fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
+/// Answers page and review requests from an open catalog. Never fails the thread: a bad query
+/// or file operation becomes an error on the answer instead.
+fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, default_dest: str) needs { std.sys.Fs } {
     loop {
         let m = (try inbox.recv()).ok() ?? return
         match move m {
@@ -46,12 +47,32 @@ fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std
                 let page = cat.browse(req)
                 let _ = news.try_send(.Page(move page))
             }
+            .Import(req) => {
+                let summary = stage_folder(mut cat, req, default_dest.clone())
+                let _ = news.try_send(.Imported(move summary))
+            }
+            .Inbox(req) => {
+                let page = cat.inbox(req)
+                let _ = news.try_send(.Inbox(move page))
+            }
+            .EditImport(req) => {
+                let action = cat.edit_import(req)
+                let _ = news.try_send(.ImportDone(move action))
+            }
+            .ApproveImport(req) => {
+                let action = cat.approve_import(req)
+                let _ = news.try_send(.ImportDone(move action))
+            }
+            .RejectImport(req) => {
+                let action = cat.reject_import(req)
+                let _ = news.try_send(.ImportDone(move action))
+            }
         }
     }
 }
 
-/// When the catalog could not be opened, still answers every browse request with an error page
-/// so the window stops waiting.
+/// When the catalog could not be opened, still answers every request with an error so the
+/// window stops waiting.
 fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) {
     loop {
         let m = (try inbox.recv()).ok() ?? return
@@ -68,6 +89,30 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
                     error: "catalog is unavailable".clone(),
                 }
                 let _ = news.try_send(.Page(move page))
+            }
+            .Import(req) => {
+                let summary = ImportSummary {
+                    source: req.source.clone(),
+                    dest_root: req.dest_root.clone(),
+                    error: "catalog is unavailable".clone(),
+                }
+                let _ = news.try_send(.Imported(move summary))
+            }
+            .Inbox(req) => {
+                let page = InboxPage { req: req.req, offset: req.offset, error: "catalog is unavailable".clone() }
+                let _ = news.try_send(.Inbox(move page))
+            }
+            .EditImport(req) => {
+                let action = ImportAction { id: req.id, error: "catalog is unavailable".clone() }
+                let _ = news.try_send(.ImportDone(move action))
+            }
+            .ApproveImport(req) => {
+                let action = ImportAction { id: req.id, error: "catalog is unavailable".clone() }
+                let _ = news.try_send(.ImportDone(move action))
+            }
+            .RejectImport(req) => {
+                let action = ImportAction { id: req.id, error: "catalog is unavailable".clone() }
+                let _ = news.try_send(.ImportDone(move action))
             }
         }
     }
@@ -131,6 +176,11 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let s = State { lang: lang }
         let last_lang = lang
         let sent_req: u64 = 0
+        let sent_inbox: u64 = 0
+        let sent_stage: u64 = 0
+        let sent_edit: u64 = 0
+        let sent_approve: u64 = 0
+        let sent_reject: u64 = 0
         let open = true
         while open {
             open = r.next(
@@ -163,6 +213,47 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                     limit: s.browse.limit,
                 }))
                 sent_req = s.browse.req
+            }
+
+            if s.inbox.req != sent_inbox {
+                let _ = orders.try_send(.Inbox(InboxRequest {
+                    req: s.inbox.req,
+                    offset: s.inbox.offset,
+                    limit: s.inbox.limit,
+                }))
+                sent_inbox = s.inbox.req
+            }
+
+            // One-shot inbox orders follow the same pattern, each with its own sequence number.
+            if s.inbox.stage_seq != sent_stage {
+                let t = s.inbox.stage_target
+                let _ = orders.try_send(.Import(ImportRequest {
+                    source: t.source.clone(),
+                    dest_root: t.dest_root.clone(),
+                }))
+                sent_stage = s.inbox.stage_seq
+            }
+            if s.inbox.edit_seq != sent_edit {
+                let t = s.inbox.edit_target
+                let _ = orders.try_send(.EditImport(EditImportRequest {
+                    id: t.id,
+                    fields: copy_fields(t.fields),
+                }))
+                sent_edit = s.inbox.edit_seq
+            }
+            if s.inbox.approve_seq != sent_approve {
+                let t = s.inbox.approve_target
+                let _ = orders.try_send(.ApproveImport(ApproveRequest {
+                    id: t.id,
+                    mode: t.mode,
+                    fields: copy_fields(t.fields),
+                }))
+                sent_approve = s.inbox.approve_seq
+            }
+            if s.inbox.reject_seq != sent_reject {
+                let t = s.inbox.reject_target
+                let _ = orders.try_send(.RejectImport(RejectRequest { id: t.id }))
+                sent_reject = s.inbox.reject_seq
             }
 
             // Everything other threads sent since the last turn is applied here, on the
@@ -214,27 +305,102 @@ fn lang_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, NativeLocale } {
     0
 }
 
-/// Imports a folder into the catalog with the provisional path-derived scan and prints what
-/// changed. `home` is the data folder; empty means the default.
-fn scan_cli(music_dir: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// Stages a folder or audio file into the review inbox and prints what changed.
+fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = data_dir(home)
+    let default_dest = std.path.join(dir.clone(), "Music")
+    let cat = try { Catalog.open(dir.clone())? } catch { e => {
+        say("nava import: could not open the catalog: ${e}\n")
+        return 1
+    } }
+    let summary = stage_folder(mut cat, ImportRequest { source: source.clone(), dest_root: dest.clone() }, default_dest)
+    Catalog.close(move cat)
+    if !summary.error.is_empty() {
+        say("nava import: ${summary.error}\n")
+        return 1
+    }
+    say("nava import: ${summary.source}\n")
+    say("  catalog: $dir\n")
+    say("  destination: ${summary.dest_root}\n")
+    say("  audio files found: ${summary.found}\n")
+    say("  staged for review: ${summary.staged}\n")
+    say("  already pending: ${summary.already_pending}\n")
+    if summary.unreadable > 0 { say("  unreadable files: ${summary.unreadable}\n") }
+    if summary.unread_dirs > 0 { say("  unread folders: ${summary.unread_dirs}\n") }
+    if summary.found == 0 && summary.unread_dirs > 0 { 1 } else { 0 }
+}
+
+/// Lists pending imports so a terminal user can review and approve them without the window.
+fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let dir = data_dir(home)
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
-        say("nava scan: could not open the catalog: ${e}\n")
+        say("nava inbox: could not open the catalog: ${e}\n")
         return 1
     } }
-    let result = try { scan_into(mut cat, music_dir.clone())? } catch { e => {
-        Catalog.close(move cat)
-        say("nava scan: could not write the catalog: ${e}\n")
-        return 1
-    } }
+    let page = cat.inbox(InboxRequest { req: 1, offset: 0, limit: 100 })
     Catalog.close(move cat)
-    say("nava scan: $music_dir\n")
-    say("  catalog: $dir\n")
-    say("  audio files found: ${result.found}\n")
-    say("  added: ${result.added}\n")
-    say("  tracks in catalog: ${result.total}\n")
-    if result.unread > 0 { say("  unread folders: ${result.unread}\n") }
-    if result.found == 0 && result.unread > 0 { 1 } else { 0 }
+    if !page.error.is_empty() {
+        say("nava inbox: ${page.error}\n")
+        return 1
+    }
+    say("nava inbox: ${page.total} pending, ${page.approved} approved, ${page.rejected} rejected\n")
+    for row in page.rows {
+        let f = row.fields
+        say("  #${row.id} [${f.confidence}%] ${f.title} — ${f.artist} / ${f.album}\n")
+        say("    source: ${f.source_path}\n")
+        if !row.duplicate_of.is_empty() { say("    duplicate of: ${row.duplicate_of}\n") }
+    }
+    0
+}
+
+/// Approves one pending import from the command line with its staged metadata.
+fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let id = std.num.parse_u64(id_text) ?? 0
+    if id == 0 { say("nava approve: id must be a positive number\n"); return 2 }
+    let mode = if mode_text == "move" { ImportMode.Move } else { ImportMode.Copy }
+    let dir = data_dir(home)
+    let cat = try { Catalog.open(dir.clone())? } catch { e => {
+        say("nava approve: could not open the catalog: ${e}\n")
+        return 1
+    } }
+    let loaded = try { cat.import_row(id)? } catch { e => {
+        Catalog.close(move cat)
+        say("nava approve: could not read the catalog: ${e}\n")
+        return 1
+    } }
+    if loaded is .None {
+        Catalog.close(move cat)
+        say("nava approve: import #$id was not found\n")
+        return 1
+    }
+    let .Some(row) = loaded else { Catalog.close(move cat); return 1 }
+    let action = cat.approve_import(ApproveRequest { id, mode, fields: copy_fields(row.fields) })
+    Catalog.close(move cat)
+    if !action.ok {
+        say("nava approve: ${action.error}\n")
+        return 1
+    }
+    say("nava approve: filed #$id at ${action.path}\n")
+    0
+}
+
+/// Rejects one pending import from the command line; the source file stays where it is.
+fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let id = std.num.parse_u64(id_text) ?? 0
+    if id == 0 { say("nava reject: id must be a positive number\n"); return 2 }
+    let dir = data_dir(home)
+    let cat = try { Catalog.open(dir.clone())? } catch { e => {
+        say("nava reject: could not open the catalog: ${e}\n")
+        return 1
+    } }
+    let action = cat.reject_import(RejectRequest { id })
+    Catalog.close(move cat)
+    if !action.ok {
+        say("nava reject: ${action.error}\n")
+        return 1
+    }
+    say("nava reject: rejected #$id\n")
+    0
 }
 
 pub fn main() -> u8 {
@@ -248,13 +414,43 @@ pub fn main() -> u8 {
             if args[0] == "--lang" {
                 return lang_cli()
             }
-            if args[0] == "--scan" {
+            if args[0] == "--import" {
                 if args.len() < 2 {
-                    say("usage: Nava --scan DIR [HOME]\n")
+                    say("usage: Nava --import SOURCE [DEST] [HOME]\n")
+                    return 2
+                }
+                let dest = if args.len() > 2 { args[2].clone() } else { "" }
+                let home = if args.len() > 3 { args[3].clone() } else { "" }
+                return import_cli(args[1].clone(), dest, home)
+            }
+            if args[0] == "--inbox" {
+                let home = if args.len() > 1 { args[1].clone() } else { "" }
+                return inbox_cli(home)
+            }
+            if args[0] == "--approve" {
+                if args.len() < 2 {
+                    say("usage: Nava --approve ID [copy|move] [HOME]\n")
+                    return 2
+                }
+                let mode = "copy"
+                let home = ""
+                if args.len() > 2 {
+                    if args[2] == "move" || args[2] == "copy" {
+                        mode = args[2].clone()
+                        if args.len() > 3 { home = args[3].clone() }
+                    } else {
+                        home = args[2].clone()
+                    }
+                }
+                return approve_cli(args[1].clone(), mode, home)
+            }
+            if args[0] == "--reject" {
+                if args.len() < 2 {
+                    say("usage: Nava --reject ID [HOME]\n")
                     return 2
                 }
                 let home = if args.len() > 2 { args[2].clone() } else { "" }
-                return scan_cli(args[1].clone(), home)
+                return reject_cli(args[1].clone(), home)
             }
             if args[0] == "--home" {
                 if args.len() < 2 {
@@ -264,10 +460,10 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (catalog browse)\n")
+                say("nava 0.1.0-dev (import review)\n")
                 return 0
             }
-            say("usage: Nava [--probe [DIR]] [--lang] [--scan DIR [HOME]] [--home DIR] [--version]\n")
+            say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--home DIR] [--version]\n")
             return 2
         }
         run_app("")
@@ -315,6 +511,73 @@ test "the library thread answers browse requests from the real catalog" {
             let _ = t.join()
         }
         let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+    }
+}
+
+test "the library thread stages, reviews and files imports over channels" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-thread-import-home"
+        let src = "$base/nava-thread-import-src"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        let _ = std.sys.Fs.remove_tree(src.clone()) ?? {}
+        std.sys.Fs.make_dir_all("$src/Parisa Start")?
+        let _ = std.sys.Fs.write("$src/Parisa Start/01 - Parisa - Nava.mp3", std.bytes.of_str("one"))?
+        let _ = std.sys.Fs.write("$src/Parisa Start/02 - Parisa - Dawn.flac", std.bytes.of_str("two"))?
+
+        let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move orders)
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        scope {
+            let t = fork { library_thread(dir.clone(), orders, news) }
+            let first = news.recv_timeout(5_000_000_000).ok()
+            assert first is .Some(.Catalog { .. })
+
+            let _ = orders.try_send(.Import(ImportRequest { source: src.clone(), dest_root: "" }))
+            let got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Imported(summary)) = got else { assert false; return }
+            assert summary.error.is_empty() && summary.found == 2 && summary.staged == 2
+            assert summary.dest_root == std.path.join(dir.clone(), "Music")
+
+            let _ = orders.try_send(.Inbox(InboxRequest { req: 1, offset: 0, limit: 10 }))
+            let page_got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Inbox(page)) = page_got else { assert false; return }
+            assert page.req == 1 && page.error.is_empty() && page.total == 2 && page.rows.len() == 2
+            let nava_id = if page.rows[0].fields.title == "Nava" { page.rows[0].id } else { page.rows[1].id }
+            let dawn_id = if nava_id == page.rows[0].id { page.rows[1].id } else { page.rows[0].id }
+            let nava_ix = if nava_id == page.rows[0].id { 0u64 } else { 1u64 }
+            let edited = copy_fields(page.rows[nava_ix].fields)
+            edited.title = "Nava II".clone()
+
+            let _ = orders.try_send(.EditImport(EditImportRequest { id: nava_id, fields: copy_fields(edited) }))
+            let edit_got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.ImportDone(edit)) = edit_got else { assert false; return }
+            assert edit.ok && edit.error.is_empty() && edit.id == nava_id
+
+            let _ = orders.try_send(.ApproveImport(ApproveRequest { id: nava_id, mode: .Copy, fields: copy_fields(edited) }))
+            let approve_got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.ImportDone(approved)) = approve_got else { assert false; return }
+            assert approved.ok && approved.error.is_empty() && approved.path.ends_with("01 - Nava II.mp3")
+            assert approved.path.contains("/Music/Parisa/Parisa Start/")
+            assert (std.sys.Fs.exists(approved.path.clone()) ?? false)
+            assert (std.sys.Fs.exists("$src/Parisa Start/01 - Parisa - Nava.mp3") ?? false)
+
+            let _ = orders.try_send(.RejectImport(RejectRequest { id: dawn_id }))
+            let reject_got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.ImportDone(rejected)) = reject_got else { assert false; return }
+            assert rejected.ok && rejected.error.is_empty()
+
+            let _ = orders.try_send(.Inbox(InboxRequest { req: 2, offset: 0, limit: 10 }))
+            let after_got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Inbox(after)) = after_got else { assert false; return }
+            assert after.total == 0 && after.approved == 1 && after.rejected == 1
+
+            let _ = orders.try_send(.Quit)
+            let _ = t.join()
+        }
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        let _ = std.sys.Fs.remove_tree(src.clone()) ?? {}
     }
 }
 
