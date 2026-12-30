@@ -279,15 +279,24 @@ fn lib_track_row(mut v: ui.View<Msg>, s: State, ix: u64) {
             if !row.album.is_empty() { meta = "${meta} · ${row.album}" }
             if row.year > 0 { meta = "${meta} · ${row.year}" }
             if !row.format.is_empty() { meta = "${meta} · ${row.format}" }
-            v.col("trow", ui.Box {
+            let active = s.player.is_current(row.id)
+            v.col("trow-${row.id}", ui.Box {
                 w: .Fill,
                 pad: ui.Insets.xy(13.0, 9.0),
                 gap: 4.0,
-                style: v.style(ui.Style { bg: .Some(ink(SIDE)), radius: 10.0 }),
+                style: v.style(ui.Style {
+                    bg: .Some(ink(if active { RAISED } else { SIDE })),
+                    hover_bg: .Some(ink(HOVER)),
+                    pressed_bg: .Some(ink(LINE)),
+                    radius: 10.0,
+                    border_w: if active { 1.0 } else { 0.0 },
+                    border: .Some(ink(if active { GOLD } else { SIDE })),
+                }),
             }) { v =>
+                v.on_click(.PlayTrack(ix))
                 v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
                     v.col("names", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                        v.text_box("title", lib_label(s, row.title), .Fill, .Hug, v.style(tsf(14.5, TEXT, FACE_MEDIUM)))
+                        v.text_box("title", lib_label(s, row.title), .Fill, .Hug, v.style(tsf(14.5, if active { GOLD } else { TEXT }, FACE_MEDIUM)))
                         v.text_box("meta", vt(s, meta), .Fill, .Hug, v.style(ts(12.0, DIM)))
                     }
                     if row.duration_ms > 0 {
@@ -883,6 +892,113 @@ fn library_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     }
 }
 
+fn player_error_logical(s: State, code: str) -> str {
+    if code == "missing" { return s.lang.text(.PlayerErrMissing) }
+    if code == "not-sound" { return s.lang.text(.PlayerErrNotSound) }
+    if code == "damaged" { return s.lang.text(.PlayerErrDamaged) }
+    if code == "no-speaker" { return s.lang.text(.PlayerErrNoSpeaker) }
+    if code == "unplugged" { return s.lang.text(.PlayerErrUnplugged) }
+    if code == "speaker" { return s.lang.text(.PlayerErrSpeaker) }
+    "${s.lang.text(.PlayerError)}: ${code}"
+}
+
+/// A draggable horizontal bar with a filled part. The fill grows from the reading direction's
+/// start (left in English, right in Persian), and dragging maps the pointer back to 0..1.0.
+fn player_slider(mut v: ui.View<Msg>, s: State, key: str, width: f32, ratio: f32, fill: u32, volume: bool) {
+    let w = if width < 10.0 { 10.0 } else { width }
+    let r = if std.f32.is_finite(ratio) { std.f32.clamp(ratio, 0.0, 1.0) } else { 0.0 }
+    let rtl = s.lang.rtl()
+    let fill_w = w * r
+    let rest_w = w - fill_w
+    v.col(key, ui.Box {
+        w: .Fixed { pt: w },
+        h: .Fixed { pt: 16.0 },
+        style: v.style(ui.Style { bg: .Some(ink(LINE)), radius: 6.0 }),
+    }) { v =>
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel {
+                .None
+            } else {
+                let x = ev.ratio_x()
+                let logical = if rtl { 1.0 - x } else { x }
+                .Some(if volume { .SetVolume(logical) } else { .SeekRatio(logical) })
+            }
+        })
+        v.row("bar", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center }) { v =>
+            if fill_w > 0.5 {
+                v.rect("fill", ui.Box {
+                    w: .Fixed { pt: fill_w },
+                    h: .Fixed { pt: 16.0 },
+                    style: v.style(ui.Style { bg: .Some(ink(fill)), radius: 6.0 }),
+                })
+            }
+            if rest_w > 0.5 {
+                v.rect("rest", ui.Box { w: .Fixed { pt: rest_w }, h: .Fixed { pt: 16.0 } })
+            }
+        }
+    }
+}
+
+/// The persistent bar at the bottom of the window: what plays, transport, seek and volume.
+fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
+    let p = s.player
+    let track = p.current()
+    let bar_inner = win_w - 44.0
+    let seek_w = if bar_inner > 112.0 { bar_inner - 112.0 } else { 120.0 }
+    let ratio = if p.duration_ms > 0 {
+        (p.position_ms.to_f64() / p.duration_ms.to_f64()).to_f32()
+    } else { 0.0 }
+    let err_w = if bar_inner > 660.0 { bar_inner - 460.0 } else { 200.0 }
+    v.col("player-bar", ui.Box {
+        w: .Fill,
+        h: .Hug,
+        pad: ui.Insets.xy(22.0, 10.0),
+        gap: 6.0,
+        style: v.style(ui.Style { bg: .Some(ink(SIDE)), border_w: 1.0, border: .Some(ink(LINE)) }),
+    }) { v =>
+        v.row("p-row", ui.Box { w: .Fill, align: .Center, gap: 14.0 }) { v =>
+            v.col("p-info", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                v.text("p-kicker", t(s, .PlayerNowPlaying), v.style(tsf(10.0, GOLD, FACE_MEDIUM)))
+                if track is .Some(tr) {
+                    let title = if tr.title.trim().is_empty() { t(s, .InboxUntitled) } else { vt(s, tr.title.clone()) }
+                    v.text_box("p-title", title, .Fill, .Hug, v.style(tsf(14.0, TEXT, FACE_MEDIUM)))
+                    let artist = if tr.artist.trim().is_empty() { t(s, .LibUnknown) } else { vt(s, tr.artist.clone()) }
+                    let meta = if tr.album.is_empty() { artist } else { "${artist} · ${vt(s, tr.album.clone())}" }
+                    v.text_box("p-meta", meta, .Fill, .Hug, v.style(ts(11.5, DIM)))
+                } else {
+                    v.text_box("p-title", t(s, .PlayerNothing), .Fill, .Hug, v.style(tsf(14.0, DIM, FACE_MEDIUM)))
+                }
+                if !p.error.is_empty() {
+                    para(mut v, s, "p-err", player_error_logical(s, p.error.clone()), 11.5, RED, FACE, err_w)
+                } else if p.loading {
+                    v.text("p-loading", t(s, .PlayerLoading), v.style(ts(11.5, GOLD)))
+                }
+            }
+            v.row("p-transport", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { v =>
+                inbox_tone_button(mut v, "p-prev", t(s, .PlayerPrev), p.has_prev(), RAISED, TEXT, .PrevTrack)
+                let play_label = if p.playing { t(s, .PlayerPause) } else { t(s, .PlayerPlay) }
+                inbox_tone_button(mut v, "p-toggle", play_label, p.has, GOLD, BG, .TogglePlay)
+                inbox_tone_button(mut v, "p-next", t(s, .PlayerNext), p.has_next(), RAISED, TEXT, .NextTrack)
+            }
+            v.row("p-volume", ui.Box { w: .Fixed { pt: 170.0 }, align: .Center, gap: 8.0 }) { v =>
+                v.col("p-vol-label", ui.Box { w: .Fixed { pt: 52.0 } }) { v =>
+                    v.text_box("l", t(s, .PlayerVolume), .Fill, .Hug, v.style(ts(11.5, DIM)))
+                }
+                player_slider(mut v, s, "p-vol-slider", 100.0, p.volume, GOLD, true)
+            }
+        }
+        v.row("p-progress", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+            v.col("p-pos", ui.Box { w: .Fixed { pt: 46.0 } }) { v =>
+                v.text_box("t", vt(s, duration_text(p.position_ms)), .Fill, .Hug, v.style(ts(11.0, FAINT)))
+            }
+            player_slider(mut v, s, "p-seek", seek_w, ratio, GOLD, false)
+            v.col("p-dur", ui.Box { w: .Fixed { pt: 46.0 } }) { v =>
+                v.text_box("t", vt(s, duration_text(p.duration_ms)), .Fill, .Hug, v.style(ts(11.0, FAINT)))
+            }
+        }
+    }
+}
+
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     let card_w = (inner - 14.0) * 0.5 - 36.0
     match s.page {
@@ -894,8 +1010,8 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
             }
             gate_card(mut v, s, inner)
             v.row("next", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-                next_card(mut v, s, "n1", .NextPlayTitle, .NextPlayBody, .NextTag, card_w)
-                next_card(mut v, s, "n2", .NextEditsTitle, .NextEditsBody, .ThenTag, card_w)
+                next_card(mut v, s, "n1", .NextEditsTitle, .NextEditsBody, .NextTag, card_w)
+                next_card(mut v, s, "n2", .NextOnlineTitle, .NextOnlineBody, .ThenTag, card_w)
             }
         }
         .Settings => language_card(mut v, s, inner)
@@ -948,6 +1064,7 @@ pub fn draw(mut v: ui.View<Msg>, s: State) {
             v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { v =>
                 body(mut v, s, inner)
             }
+            player_bar(mut v, s, inner)
             v.row("foot", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
                 para(mut v, s, "l", s.lang.text(.FootNote), 12.0, FAINT, FACE, inner - 120.0)
                 v.col("grow", ui.Box { w: .Fill }) { v => v.space() }

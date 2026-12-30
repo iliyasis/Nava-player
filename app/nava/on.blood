@@ -32,6 +32,14 @@ pub enum Msg {
     SaveImport
     ApproveImport
     RejectImport
+    /// Play the track row at this index of the current library or search page.
+    PlayTrack(u64)
+    TogglePlay
+    PrevTrack
+    NextTrack
+    /// Seek within the current track, from 0.0 to 1.0 of its length.
+    SeekRatio(f32)
+    SetVolume(f32)
     /// The loop's heartbeat; lets the window pick up news from other threads.
     Beat
     Quit
@@ -59,6 +67,12 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .SaveImport => s.save_import()
         .ApproveImport => s.approve_selected()
         .RejectImport => s.reject_selected()
+        .PlayTrack(ix) => s.play_row(ix)
+        .TogglePlay => s.toggle_play()
+        .PrevTrack => s.prev_track()
+        .NextTrack => s.next_track()
+        .SeekRatio(ratio) => s.seek_ratio(ratio)
+        .SetVolume(v) => s.set_volume(v)
         .Beat => {}
         .Quit => cmds.quit()
     }
@@ -75,6 +89,29 @@ test "on is pure: navigation, language and quit need no outside world" {
     assert s.lang is .Fa
     on(mut s, .SetLang(.En), mut c)
     assert s.lang is .En
+}
+
+test "on routes player controls through pure state changes" {
+    let s = State {}
+    s.browse.rows = [
+        .Track(TrackRow { id: 1, path: "one.flac", title: "One", duration_ms: 100_000 }),
+        .Track(TrackRow { id: 2, path: "two.flac", title: "Two", duration_ms: 60_000 }),
+    ]
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, .PlayTrack(0), mut c)
+    assert s.player.has && s.player.playing && s.player.load_seq == 1
+    on(mut s, .TogglePlay, mut c)
+    assert !s.player.playing && s.player.pause_seq == 1
+    on(mut s, .TogglePlay, mut c)
+    assert s.player.playing && s.player.resume_seq == 1
+    on(mut s, .SeekRatio(0.5), mut c)
+    assert s.player.seek_seq == 1 && s.player.position_ms == 50_000
+    on(mut s, .SetVolume(0.9), mut c)
+    assert s.player.volume == 0.9 && s.player.volume_seq == 1
+    on(mut s, .NextTrack, mut c)
+    assert s.player.index == 1 && s.player.load_seq == 2
+    on(mut s, .PrevTrack, mut c)
+    assert s.player.index == 0 && s.player.load_seq == 3
 }
 
 test "on drives the library view through pure state changes" {

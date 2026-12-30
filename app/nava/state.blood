@@ -118,6 +118,39 @@ pub struct InboxState {
     pub reject_target: RejectRequest = RejectRequest {}
 }
 
+/// Clamps a requested gain to 0.0..1.0; a non-finite value becomes silence.
+pub fn clamp_volume(v: f32) -> f32 {
+    if !std.f32.is_finite(v) { return 0.0 }
+    std.f32.clamp(v, 0.0, 1.0)
+}
+
+/// The player bar's view of the queue and the one open track. One-shot orders carry sequence
+/// numbers; the window loop turns each changed number into one channel message.
+pub struct PlayerState {
+    pub queue: Vec<TrackRow> = []
+    /// Index in `queue` of the current track; only meaningful while `has` is true.
+    pub index: u64 = 0
+    pub has: bool = false
+    /// The desired play/pause state. The player reports position and end; errors clear this.
+    pub playing: bool = false
+    pub loading: bool = false
+    pub position_ms: u64 = 0
+    pub duration_ms: u64 = 0
+    pub volume: f32 = 0.35
+    /// Stable error code from the player, empty when healthy.
+    pub error: str = ""
+    /// Bumped for every load; player news with another ticket is stale.
+    pub ticket: u64 = 0
+    pub load_seq: u64 = 0
+    pub load_target: PlayerLoad = PlayerLoad {}
+    pub pause_seq: u64 = 0
+    pub resume_seq: u64 = 0
+    pub seek_seq: u64 = 0
+    pub seek_target: u64 = 0
+    pub volume_seq: u64 = 0
+    pub volume_target: f32 = 0.35
+}
+
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
     pub page: Page = .Home
@@ -125,6 +158,7 @@ pub struct State {
     pub catalog: CatalogStatus = CatalogStatus {}
     pub browse: BrowseState = BrowseState {}
     pub inbox: InboxState = InboxState {}
+    pub player: PlayerState = PlayerState {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -391,6 +425,130 @@ pub fn State.reject_selected(mut s: State) {
     s.inbox.reject_seq += 1
 }
 
+/// The current track, when there is one.
+pub fn PlayerState.current(p: PlayerState) -> Option<TrackRow> {
+    if !p.has || p.index >= p.queue.len() { return .None }
+    .Some(copy_track(p.queue[p.index]))
+}
+
+pub fn PlayerState.is_current(p: PlayerState, id: u64) -> bool {
+    if !p.has || p.index >= p.queue.len() { return false }
+    p.queue[p.index].id == id
+}
+
+pub fn PlayerState.has_prev(p: PlayerState) -> bool {
+    p.has && p.index > 0
+}
+
+pub fn PlayerState.has_next(p: PlayerState) -> bool {
+    p.has && p.index + 1 < p.queue.len()
+}
+
+/// Queues the current track and asks the player thread to load it.
+priv fn State.load_current(mut s: State, start_ms: u64) {
+    if !s.player.has || s.player.index >= s.player.queue.len() { return }
+    let t = copy_track(s.player.queue[s.player.index])
+    s.player.ticket += 1
+    s.player.playing = true
+    s.player.loading = true
+    s.player.position_ms = start_ms
+    s.player.duration_ms = t.duration_ms
+    s.player.error = ""
+    s.player.load_target = PlayerLoad { ticket: s.player.ticket, path: t.path.clone(), start_ms }
+    s.player.load_seq += 1
+}
+
+/// Plays the track row at `ix` on the current library/search page, making a queue of the
+/// page's track rows in display order.
+pub fn State.play_row(mut s: State, ix: u64) {
+    if ix >= s.browse.rows.len() { return }
+    let clicked = match s.browse.rows[ix] {
+        .Track(t) => t.id,
+        .Group(_) => return,
+    }
+    let tracks: Vec<TrackRow> = []
+    let at: u64 = 0
+    for row in s.browse.rows {
+        match row {
+            .Track(t) => {
+                if t.id == clicked { at = tracks.len() }
+                tracks.push(copy_track(t))
+            }
+            .Group(_) => {}
+        }
+    }
+    if tracks.len() == 0 { return }
+    s.player.queue = tracks
+    s.player.index = at
+    s.player.has = true
+    s.load_current(0)
+}
+
+/// Starts the queue entry at `index`, if it exists.
+pub fn State.play_at(mut s: State, index: u64) {
+    if !s.player.has || index >= s.player.queue.len() { return }
+    s.player.index = index
+    s.load_current(0)
+}
+
+/// Pauses a playing track, resumes a paused one, or retries/replays after an error or end.
+pub fn State.toggle_play(mut s: State) {
+    if !s.player.has { return }
+    if s.player.playing {
+        s.player.playing = false
+        s.player.pause_seq += 1
+        return
+    }
+    let ended = s.player.duration_ms > 0 && s.player.position_ms >= s.player.duration_ms
+    if !s.player.error.is_empty() || ended {
+        s.load_current(0)
+        return
+    }
+    s.player.playing = true
+    s.player.resume_seq += 1
+}
+
+pub fn State.next_track(mut s: State) {
+    if !s.player.has_prev() && !s.player.has_next() { return }
+    if s.player.has_next() {
+        s.player.index += 1
+        s.load_current(0)
+    }
+}
+
+pub fn State.prev_track(mut s: State) {
+    if !s.player.has_prev() { return }
+    s.player.index -= 1
+    s.load_current(0)
+}
+
+/// Seeks the current track to `ms`, clamped to its known duration.
+pub fn State.seek_ms(mut s: State, ms: u64) {
+    if !s.player.has || !s.player.error.is_empty() { return }
+    let dur = s.player.duration_ms
+    let target = if dur > 0 && ms > dur { dur } else { ms }
+    s.player.position_ms = target
+    s.player.seek_target = target
+    s.player.seek_seq += 1
+}
+
+/// Seeks the current track to `ratio` of its duration (0.0..1.0).
+pub fn State.seek_ratio(mut s: State, ratio: f32) {
+    if !s.player.has || s.player.duration_ms == 0 { return }
+    let r = if std.f32.is_finite(ratio) { std.f32.clamp(ratio, 0.0, 1.0) } else { 0.0 }
+    let ms = (r.to_f64() * s.player.duration_ms.to_f64()).to_u64()
+    s.seek_ms(ms)
+}
+
+/// Changes the player volume; the window loop sends the new gain to the thread.
+pub fn State.set_volume(mut s: State, raw: f32) {
+    let v = clamp_volume(raw)
+    if v == s.player.volume { return }
+    s.player.volume = v
+    s.player.volume_target = v
+    s.player.volume_seq += 1
+}
+
 /// Takes in news from another thread. Pure.
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
@@ -476,6 +634,36 @@ pub fn State.hear(mut s: State, move n: News) {
                 s.inbox.notice = .None
             }
             s.reload_inbox()
+        }
+        .PlayerOpened { ticket, duration_ms } => {
+            if ticket != s.player.ticket || !s.player.has { return }
+            s.player.loading = false
+            s.player.error = ""
+            if duration_ms > 0 { s.player.duration_ms = duration_ms }
+        }
+        .PlayerPosition { ticket, position_ms } => {
+            if ticket != s.player.ticket || !s.player.has { return }
+            s.player.loading = false
+            s.player.position_ms = position_ms
+            let dur = s.player.duration_ms
+            if dur > 0 && s.player.position_ms > dur { s.player.position_ms = dur }
+        }
+        .PlayerEnded { ticket } => {
+            if ticket != s.player.ticket || !s.player.has { return }
+            s.player.loading = false
+            s.player.playing = false
+            s.player.error = ""
+            if s.player.duration_ms > 0 { s.player.position_ms = s.player.duration_ms }
+            if s.player.has_next() {
+                s.player.index += 1
+                s.load_current(0)
+            }
+        }
+        .PlayerError { ticket, code } => {
+            if ticket != s.player.ticket || !s.player.has { return }
+            s.player.loading = false
+            s.player.playing = false
+            s.player.error = code.clone()
         }
     }
 }
@@ -666,6 +854,120 @@ test "inbox paging, selection, draft edits and review answers stay pure" {
     s.hear(.ImportDone(ImportAction { id: 5, ok: true }))
     assert !s.inbox.busy && s.inbox.notice is .Rejected && s.inbox.selected == 0
     assert s.inbox.req == 5
+}
+
+test "player queue, transport, seek, volume and news stay pure" {
+    let s = State {}
+    s.browse.rows = [
+        .Group(GroupRow { name: "Mix", count: 3 }),
+        .Track(TrackRow { id: 10, path: "a.flac", title: "Alpha", duration_ms: 100_000 }),
+        .Track(TrackRow { id: 20, path: "b.mp3", title: "Beta", duration_ms: 50_000 }),
+        .Track(TrackRow { id: 30, path: "c.wav", title: "Gamma", duration_ms: 0 }),
+    ]
+    // Group rows cannot start playback; track rows build the queue in display order.
+    s.play_row(0)
+    assert !s.player.has && s.player.load_seq == 0
+    s.play_row(1)
+    assert s.player.has && s.player.index == 0 && s.player.queue.len() == 3
+    assert s.player.queue[1].id == 20 && s.player.queue[2].id == 30
+    assert s.player.playing && s.player.loading && s.player.ticket == 1 && s.player.load_seq == 1
+    assert s.player.load_target.path == "a.flac" && s.player.load_target.ticket == 1
+    assert s.player.is_current(10) && !s.player.is_current(20)
+    let cur = s.player.current()
+    assert cur is .Some
+    if cur is .Some(t) { assert t.title == "Alpha" }
+
+    // Stale news from an older ticket is ignored.
+    s.hear(.PlayerOpened { ticket: 0, duration_ms: 1 })
+    assert s.player.loading && s.player.duration_ms == 100_000
+    s.hear(.PlayerOpened { ticket: 1, duration_ms: 90_000 })
+    assert !s.player.loading && s.player.duration_ms == 90_000 && s.player.error.is_empty()
+    s.hear(.PlayerPosition { ticket: 1, position_ms: 1_000 })
+    assert s.player.position_ms == 1_000
+    // Positions never pass the reported duration.
+    s.hear(.PlayerPosition { ticket: 1, position_ms: 200_000 })
+    assert s.player.position_ms == 90_000
+    s.hear(.PlayerPosition { ticket: 1, position_ms: 2_000 })
+
+    // Pause and resume flip the intent and bump their own sequence numbers.
+    s.toggle_play()
+    assert !s.player.playing && s.player.pause_seq == 1 && s.player.resume_seq == 0
+    s.toggle_play()
+    assert s.player.playing && s.player.pause_seq == 1 && s.player.resume_seq == 1
+
+    // Previous and next load the neighboring queue entry with a fresh ticket.
+    assert s.player.has_prev() == false && s.player.has_next()
+    s.next_track()
+    assert s.player.index == 1 && s.player.ticket == 2 && s.player.load_seq == 2
+    assert s.player.playing && s.player.loading && s.player.position_ms == 0
+    assert s.player.duration_ms == 50_000 && s.player.load_target.path == "b.mp3"
+    assert s.player.has_prev() && s.player.has_next()
+    s.next_track()
+    assert s.player.index == 2 && s.player.ticket == 3 && s.player.load_seq == 3
+    assert s.player.load_target.path == "c.wav" && s.player.duration_ms == 0
+    assert s.player.has_prev() && !s.player.has_next()
+    s.next_track()
+    assert s.player.index == 2 && s.player.load_seq == 3
+    s.prev_track()
+    assert s.player.index == 1 && s.player.ticket == 4 && s.player.load_seq == 4
+    s.prev_track()
+    assert s.player.index == 0 && s.player.ticket == 5 && s.player.load_seq == 5
+    s.prev_track()
+    assert s.player.index == 0 && s.player.load_seq == 5
+
+    // Seeking clamps to the known duration; ratio seek also clamps its input.
+    s.seek_ratio(0.25)
+    assert s.player.seek_seq == 1 && s.player.seek_target == 25_000 && s.player.position_ms == 25_000
+    s.seek_ratio(2.0)
+    assert s.player.seek_seq == 2 && s.player.seek_target == 100_000
+    s.seek_ms(999_999)
+    assert s.player.seek_seq == 3 && s.player.seek_target == 100_000
+    s.seek_ratio(-1.0)
+    assert s.player.seek_seq == 4 && s.player.seek_target == 0
+
+    // Volume is clamped and only a real change sends a new order.
+    s.set_volume(0.8)
+    assert s.player.volume == 0.8 && s.player.volume_seq == 1 && s.player.volume_target == 0.8
+    s.set_volume(0.8)
+    assert s.player.volume_seq == 1
+    s.set_volume(2.5)
+    assert s.player.volume == 1.0 && s.player.volume_seq == 2
+    s.set_volume(-1.0)
+    assert s.player.volume == 0.0 && s.player.volume_seq == 3
+
+    // An error stops playback, blocks seeking and retries with a fresh ticket on play.
+    s.hear(.PlayerError { ticket: 5, code: "missing".clone() })
+    assert !s.player.playing && !s.player.loading && s.player.error == "missing"
+    s.seek_ms(5_000)
+    assert s.player.seek_seq == 4
+    s.toggle_play()
+    assert s.player.playing && s.player.loading && s.player.error.is_empty()
+    assert s.player.ticket == 6 && s.player.load_seq == 6 && s.player.position_ms == 0
+    // Ended news for an older ticket does nothing.
+    s.hear(.PlayerEnded { ticket: 5 })
+    assert s.player.ticket == 6 && s.player.index == 0
+
+    // The end advances automatically to the next queue entry.
+    s.hear(.PlayerPosition { ticket: 6, position_ms: 80_000 })
+    s.hear(.PlayerEnded { ticket: 6 })
+    assert s.player.index == 1 && s.player.ticket == 7 && s.player.load_seq == 7
+    assert s.player.playing && s.player.loading && s.player.position_ms == 0
+
+    // The last track stops at its end; play then replays it from zero.
+    s.play_at(2)
+    assert s.player.index == 2 && s.player.ticket == 8 && s.player.load_seq == 8
+    s.hear(.PlayerOpened { ticket: 8, duration_ms: 10_000 })
+    assert !s.player.loading && s.player.duration_ms == 10_000
+    s.hear(.PlayerPosition { ticket: 8, position_ms: 4_000 })
+    s.hear(.PlayerEnded { ticket: 8 })
+    assert !s.player.playing && s.player.position_ms == 10_000 && s.player.index == 2
+    let before = s.player.load_seq
+    s.toggle_play()
+    assert s.player.playing && s.player.loading && s.player.position_ms == 0
+    assert s.player.load_seq == before + 1 && s.player.ticket == 9
+    // Out-of-range queue indexes are ignored.
+    s.play_at(9)
+    assert s.player.index == 2 && s.player.ticket == 9
 }
 
 test "inbox staging, notices and action errors are tracked without side effects" {

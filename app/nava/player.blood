@@ -1,0 +1,581 @@
+﻿/// The player thread: one open file and one speaker, fed from the window's orders over channels.
+/// It never decides what plays next: the window owns the queue and sends a `Load`, and the player
+/// answers with what it opened, where it is, when the track ends, and any stable error code.
+namespace nava
+
+/// Frames written before starting the speaker: 100 ms, enough that starting does not run dry at once.
+const START_FRAMES: u64 = 4410
+/// Frames read from the file at a time.
+const BLOCK_FRAMES: u64 = 4096
+/// How often the silent test driver pulls in real time.
+const NAP_ACTIVE_NS: u64 = 25_000_000
+const NAP_IDLE_NS: u64 = 150_000_000
+/// Position news is sent at most about this often while playing.
+const REPORT_NS: u64 = 200_000_000
+
+/// The speaker-facing part of the player. Linear because it owns the open file and speaker.
+pub linear struct Deck {
+    speaker: Option<sound.Speaker>
+    file: Option<sound.File>
+    silent: bool
+    /// Ticket of the track the open file belongs to; 0 when there is none.
+    ticket: u64 = 0
+    /// The window wants it playing. Pause clears this; Resume sets it again.
+    playing: bool = false
+    /// The speaker has been told to start since the last flush.
+    started: bool = false
+    /// The file reached its end and `finish` was sent to the speaker.
+    done: bool = false
+    /// Frame in the file where the current playback run begins (after a seek).
+    base: u64 = 0
+    /// Frames written to the speaker since the last flush.
+    written: u64 = 0
+    duration_ms: u64 = 0
+    volume: f64 = 0.35
+    /// Frames waiting to be given to the speaker.
+    block: Vec<f32> = []
+    /// Floats of `block` already taken by the speaker.
+    sent: u64 = 0
+    /// Scratch output for the silent test driver.
+    scratch: Vec<f32> = []
+    last_pull: u64 = 0
+    last_report: u64 = 0
+    last_ms: u64 = 0
+}
+
+pub fn Deck.new(silent: bool) -> Deck {
+    Deck { speaker: .None, file: .None, silent, scratch: Vec.filled(2 * sound.ROOM, 0.0) }
+}
+
+pub fn Deck.close(move d: Deck) needs { sound.Mac } {
+    let Deck { speaker, file, .. } = move d
+    if move speaker is .Some(s) { sound.Speaker.close(move s) }
+    if move file is .Some(f) { sound.File.close(move f) }
+}
+
+priv fn Deck.drop_file(mut d: Deck) needs { sound.Mac } {
+    let old = std.mem.replace(mut d.file, .None)
+    if move old is .Some(f) { sound.File.close(move f) }
+}
+
+priv fn Deck.put_file(mut d: Deck, move f: sound.File) needs { sound.Mac } {
+    let old = std.mem.replace(mut d.file, .Some(move f))
+    if move old is .Some(x) { sound.File.close(move x) }
+}
+
+/// Stops the sound and forgets everything queued for the speaker.
+priv fn Deck.hush(mut d: Deck) needs { sound.Mac } {
+    if d.speaker is .Some(s) {
+        s.pause()
+        s.flush()
+    }
+    d.block.clear()
+    d.sent = 0
+    d.written = 0
+    d.done = false
+    d.started = false
+}
+
+/// Reports a stable error code for the current ticket and stops playback.
+priv fn Deck.trip(mut d: Deck, news: std.sync.Channel<News>, code: str) needs { sound.Mac } {
+    let ticket = d.ticket
+    d.hush()
+    d.drop_file()
+    d.playing = false
+    let _ = news.try_send(.PlayerError { ticket, code: code.clone() })
+}
+
+fn error_code(e: sound.Error) -> str {
+    match e {
+        .Missing => "missing"
+        .NotSound => "not-sound"
+        .Damaged { .. } => "damaged"
+        .NoSpeaker { .. } => "no-speaker"
+    }
+}
+
+/// Sends the current position for the open track.
+priv fn Deck.report(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac, std.sys.Clock } {
+    if d.file is .None || d.speaker is .None || d.ticket == 0 { return }
+    let heard = if d.speaker is .Some(s) { s.heard() } else { 0 }
+    let pos = (d.base + heard) * 10 / 441
+    let dur = d.duration_ms
+    let clamped = if dur > 0 && pos > dur { dur } else { pos }
+    d.last_ms = clamped
+    d.last_report = std.sys.Clock.now()
+    let _ = news.try_send(.PlayerPosition { ticket: d.ticket, position_ms: clamped })
+}
+
+/// Fills the speaker as far as it goes, reading the file block by block.
+priv fn Deck.fill(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac } {
+    for _ in 0u64..64 {
+        if d.file is .None { return }
+        if d.sent < d.block.len() {
+            let took: u64 = if d.speaker is .Some(s) { s.write(d.block[d.sent..d.block.len()]) } else { return }
+            if took > 0 {
+                d.sent += took * 2
+                d.written += took
+            }
+            if d.sent < d.block.len() { return }
+        }
+        d.block.clear()
+        d.sent = 0
+        if d.done { return }
+        let file = std.mem.replace(mut d.file, .None)
+        if move file is .Some(f) {
+            d.block.reserve(2 * BLOCK_FRAMES)
+            while d.block.len() < 2 * BLOCK_FRAMES { d.block.push(0.0) }
+            let got: Result<u64, sound.Error> = try f.read(mut d.block)
+            match got {
+                .Ok(n) => {
+                    if n == 0 {
+                        d.block.clear()
+                        d.done = true
+                        if d.speaker is .Some(s) { s.finish() }
+                        d.put_file(move f)
+                        return
+                    }
+                    d.block.truncate(n * 2)
+                    d.put_file(move f)
+                }
+                .Err(e) => {
+                    sound.File.close(move f)
+                    d.trip(news, error_code(e))
+                    return
+                }
+            }
+        } else {
+            return
+        }
+    }
+}
+
+/// Moves the open file to `ms`, keeping the play/pause intent.
+priv fn Deck.seek_to(mut d: Deck, ms: u64, news: std.sync.Channel<News>) needs { sound.Mac, std.sys.Clock } {
+    if d.file is .None { return }
+    d.hush()
+    let file = std.mem.replace(mut d.file, .None)
+    if move file is .Some(f) {
+        let frame = std.num.min<u64>(ms * 441 / 10, f.length())
+        let ok = try { f.seek(frame)?; true } catch { e => false }
+        if !ok {
+            sound.File.close(move f)
+            d.trip(news, "damaged")
+            return
+        }
+        d.base = frame
+        d.put_file(move f)
+        d.last_report = std.sys.Clock.now()
+        d.report(news)
+    }
+}
+
+/// Takes one message. Answers whether the thread should go on.
+pub fn Deck.take(mut d: Deck, move m: ToPlayer, news: std.sync.Channel<News>) -> bool needs { sound.Mac, std.sys.Clock } {
+    match move m {
+        .Quit => return false
+        .Load(load) => {
+            d.ticket = load.ticket
+            d.playing = true
+            d.base = 0
+            d.duration_ms = 0
+            d.last_ms = 0
+            d.hush()
+            d.drop_file()
+            let opened = try { Option.Some(sound.File.open(load.path.clone())?) } catch { e => {
+                let _ = news.try_send(.PlayerError { ticket: load.ticket, code: error_code(e).clone() })
+                d.playing = false
+                .None
+            } }
+            if move opened is .Some(f) {
+                if d.speaker is .None {
+                    let got = try {
+                        Option.Some(if d.silent { sound.Speaker.silent(sound.ROOM)? } else { sound.Speaker.open(sound.ROOM)? })
+                    } catch { e => .None }
+                    let old = std.mem.replace(mut d.speaker, move got)
+                    if move old is .Some(x) { sound.Speaker.close(move x) }
+                    if d.speaker is .Some(s) { s.volume(d.volume) }
+                }
+                if d.speaker is .None {
+                    sound.File.close(move f)
+                    d.playing = false
+                    let _ = news.try_send(.PlayerError { ticket: load.ticket, code: "no-speaker".clone() })
+                } else {
+                    let frames = f.length()
+                    let frame = std.num.min<u64>(load.start_ms * 441 / 10, frames)
+                    let ok = if frame > 0 {
+                        try { f.seek(frame)?; true } catch { e => false }
+                    } else { true }
+                    if !ok {
+                        sound.File.close(move f)
+                        d.playing = false
+                        let _ = news.try_send(.PlayerError { ticket: load.ticket, code: "damaged".clone() })
+                    } else {
+                        d.base = frame
+                        d.duration_ms = frames * 10 / 441
+                        d.last_ms = d.base * 10 / 441
+                        d.last_pull = std.sys.Clock.now()
+                        d.last_report = d.last_pull
+                        d.put_file(move f)
+                        let _ = news.try_send(.PlayerOpened { ticket: load.ticket, duration_ms: d.duration_ms })
+                    }
+                }
+            }
+        }
+        .Pause => {
+            d.playing = false
+            if d.speaker is .Some(s) { s.pause() }
+            d.report(news)
+        }
+        .Resume => {
+            if d.file is .Some(_) {
+                d.playing = true
+                if d.started && d.speaker is .Some(s) { s.resume() }
+                d.report(news)
+            }
+        }
+        .Seek(ms) => {
+            d.seek_to(ms, news)
+        }
+        .Volume(v) => {
+            let vol = if !std.f32.is_finite(v) { 0.0 } else { std.f32.clamp(v, 0.0, 1.0) }
+            d.volume = vol.to_f64()
+            if d.speaker is .Some(s) { s.volume(d.volume) }
+        }
+        .Stop => {
+            d.ticket = 0
+            d.playing = false
+            d.hush()
+            d.drop_file()
+        }
+    }
+    true
+}
+
+/// One look at everything: advances the silent driver, fills, starts the speaker when ready,
+/// reports the end or a device error, and sends position news now and then.
+pub fn Deck.turn(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if d.silent && d.speaker is .Some(s) {
+        let n = (now - d.last_pull) * 441 / 10_000_000
+        if n > 0 {
+            d.last_pull = now
+            let frames = std.num.min<u64>(n, sound.ROOM)
+            let need = frames * 2
+            if d.scratch.len() < need {
+                while d.scratch.len() < need { d.scratch.push(0.0) }
+            }
+            s.pull(mut d.scratch.items.slice_mut(0, need), 0)
+        }
+    }
+    d.fill(news)
+    if d.file is .None || d.speaker is .None { return }
+    let written = d.written
+    let done = d.done
+    if d.playing && !d.started && (written > START_FRAMES || done) {
+        if d.speaker is .Some(s) { s.resume() }
+        d.started = true
+    }
+    let st = match d.speaker {
+        .Some(s) => s.state(),
+        .None => return,
+    }
+    if d.playing && d.started && st.error != 0 {
+        d.trip(news, "speaker")
+        return
+    }
+    if d.playing && d.started && st.unplugged {
+        d.trip(news, "unplugged")
+        return
+    }
+    if d.playing && d.started && done && st.heard >= written {
+        let ticket = d.ticket
+        d.playing = false
+        d.report(news)
+        if d.speaker is .Some(s) { s.pause() }
+        let _ = news.try_send(.PlayerEnded { ticket })
+        return
+    }
+    if !d.playing { return }
+    let pos = (d.base + st.heard) * 10 / 441
+    let dur = d.duration_ms
+    let clamped = if dur > 0 && pos > dur { dur } else { pos }
+    if clamped != d.last_ms && now - d.last_report >= REPORT_NS {
+        d.last_ms = clamped
+        d.last_report = now
+        let _ = news.try_send(.PlayerPosition { ticket: d.ticket, position_ms: clamped })
+    }
+}
+
+/// How long the loop may wait for an order before looking at the deck again.
+pub fn Deck.nap(d: Deck) -> u64 {
+    if d.silent {
+        if d.playing && d.file is .Some(_) { NAP_ACTIVE_NS } else { NAP_IDLE_NS }
+    } else if d.playing {
+        NAP_ACTIVE_NS
+    } else {
+        NAP_IDLE_NS
+    }
+}
+
+/// The player thread. Ends when it is told `Quit` or the order channel closes.
+pub fn player_thread(orders: std.sync.Channel<ToPlayer>, news: std.sync.Channel<News>, silent: bool) needs { sound.Mac, std.sys.Clock } {
+    let d = Deck.new(silent)
+    defer d.close()
+    d.last_pull = std.sys.Clock.now()
+    loop {
+        let m = orders.recv_timeout(d.nap())
+        if m is .Err(.Closed) { return }
+        let got = std.Result.ok(move m)
+        let running = true
+        while move got is .Some(x) {
+            if !d.take(move x, news) {
+                running = false
+                break
+            }
+            got = std.Result.ok(orders.try_recv())
+        }
+        if !running { return }
+        d.turn(news)
+    }
+}
+
+test "a deck opens, reports, seeks, pauses, resumes and clamps volume" {
+    provide { std.sys.Host, sound.Mac } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-player-deck-test"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? {}
+        let file = "$dir/tone.wav"
+        write_test_wav(file.clone(), 100_000)?
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let d = Deck.new(true)
+        defer d.close()
+        d.last_pull = std.sys.Clock.now()
+
+        // A missing file becomes a stable error and leaves the deck usable.
+        d.take(.Load(PlayerLoad { ticket: 1, path: "$dir/missing.flac".clone(), start_ms: 0 }), news)
+        let bad: Vec<News> = []
+        let _ = news.drain(mut bad)
+        let bad_code = ""
+        for n in move bad {
+            match move n {
+                .PlayerError { ticket, code } => if ticket == 1 { bad_code = code.clone() },
+                _ => {}
+            }
+        }
+        assert bad_code == "missing" && !d.playing && d.ticket == 1
+
+        // A real wav opens, reports its exact length, fills and starts.
+        d.take(.Load(PlayerLoad { ticket: 2, path: file.clone(), start_ms: 0 }), news)
+        let opened: Vec<News> = []
+        let _ = news.drain(mut opened)
+        let opened_dur: u64 = 0
+        let opened_ticket: u64 = 0
+        for n in move opened {
+            match move n {
+                .PlayerOpened { ticket, duration_ms } => {
+                    opened_ticket = ticket
+                    opened_dur = duration_ms
+                }
+                _ => {}
+            }
+        }
+        assert opened_ticket == 2 && opened_dur == 2267 && d.playing
+        d.turn(news)
+        assert d.started && d.written > 0
+
+        // Pausing keeps the position and reports it.
+        d.take(.Pause, news)
+        assert !d.playing
+        let paused: Vec<News> = []
+        let _ = news.drain(mut paused)
+        let paused_ticket: u64 = 0
+        let paused_pos: u64 = 999_999
+        for n in move paused {
+            match move n {
+                .PlayerPosition { ticket, position_ms } => {
+                    paused_ticket = ticket
+                    paused_pos = position_ms
+                }
+                _ => {}
+            }
+        }
+        assert paused_ticket == 2 && paused_pos == 0
+
+        // Seeking while paused moves the file and reports the new position at once.
+        d.take(.Seek(1000), news)
+        assert d.base == 44_100
+        let sought: Vec<News> = []
+        let _ = news.drain(mut sought)
+        let sought_pos: u64 = 0
+        for n in move sought {
+            match move n {
+                .PlayerPosition { ticket, position_ms } => if ticket == 2 { sought_pos = position_ms },
+                _ => {}
+            }
+        }
+        assert sought_pos == 1000
+
+        // Resuming restores the play intent; a seek past the end clamps to the duration.
+        d.take(.Resume, news)
+        assert d.playing
+        d.take(.Seek(999_999), news)
+        assert d.base == 100_000
+        let clamped: Vec<News> = []
+        let _ = news.drain(mut clamped)
+        let clamped_pos: u64 = 0
+        for n in move clamped {
+            match move n {
+                .PlayerPosition { ticket, position_ms } => if ticket == 2 { clamped_pos = position_ms },
+                _ => {}
+            }
+        }
+        assert clamped_pos == 2267
+
+        // Volume clamps to 0.0..1.0.
+        d.take(.Volume(2.5), news)
+        assert d.volume == 1.0
+        d.take(.Volume(-1.0), news)
+        assert d.volume == 0.0
+        d.take(.Volume(0.25), news)
+        assert d.volume == 0.25
+
+        // Stop forgets the open file and ticket.
+        d.take(.Stop, news)
+        assert d.ticket == 0 && d.file is .None && !d.playing
+
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+    }
+}
+
+test "a deck turns a vanished output into an unplugged error" {
+    provide { std.sys.Host, sound.Mac } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-player-unplug-test"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? {}
+        let file = "$dir/tone.wav"
+        write_test_wav(file.clone(), 20_000)?
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let d = Deck.new(true)
+        defer d.close()
+        d.last_pull = std.sys.Clock.now()
+        d.take(.Load(PlayerLoad { ticket: 4, path: file.clone(), start_ms: 0 }), news)
+        let opened: Vec<News> = []
+        let _ = news.drain(mut opened)
+        d.turn(news)
+        assert d.started && d.playing
+        if d.speaker is .Some(s) { s.pretend_unplugged() }
+        d.turn(news)
+        assert !d.playing
+        let after: Vec<News> = []
+        let _ = news.drain(mut after)
+        let code = ""
+        let ticket: u64 = 0
+        for n in move after {
+            match move n {
+                .PlayerError { ticket: t, code: c } => {
+                    ticket = t
+                    code = c.clone()
+                }
+                _ => {}
+            }
+        }
+        assert ticket == 4 && code == "unplugged"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+    }
+}
+
+test "the player thread plays a wav to the end and reports its position" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sound.Mac } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-player-thread-test"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? {}
+        let file = "$dir/tone.wav"
+        write_test_wav(file.clone(), 33_075)?
+        let orders: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move orders)
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        scope {
+            let p = fork { player_thread(orders, news, true) }
+            let _ = orders.try_send(.Load(PlayerLoad { ticket: 9, path: file.clone(), start_ms: 0 }))
+            let opened = false
+            let duration: u64 = 0
+            let positions: u64 = 0
+            let ended = false
+            let error = ""
+            let last: u64 = 0
+            while !ended && error.is_empty() {
+                let got = news.recv_timeout(5_000_000_000)
+                if got is .Err(_) {
+                    error = "closed or timed out".clone()
+                    break
+                }
+                let item = std.Result.ok(move got)
+                if item is .Some(n) {
+                    match move n {
+                        .PlayerOpened { ticket, duration_ms } => if ticket == 9 {
+                            opened = true
+                            duration = duration_ms
+                        },
+                        .PlayerPosition { ticket, position_ms } => if ticket == 9 && position_ms <= 750 {
+                            positions += 1
+                            last = position_ms
+                        },
+                        .PlayerEnded { ticket } => if ticket == 9 {
+                            ended = true
+                        },
+                        .PlayerError { ticket, code } => if ticket == 9 {
+                            error = code.clone()
+                        },
+                        _ => {}
+                    }
+                }
+            }
+            let _ = orders.try_send(.Quit)
+            let _ = p.join()
+            assert opened && duration == 750 && ended && error.is_empty() && positions >= 2 && last == 750
+        }
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+    }
+}
+
+priv fn player_wave(i: u64) -> f32 {
+    ((i * 7919 % 2001).to_f64() / 1000.0 - 1.0).to_f32()
+}
+
+priv fn player_wav_header(frames: u64) -> std.bytes.Bytes {
+    let data = std.num.min<u64>(frames * 8, 0xFFFF_FFFF - 50).to_u32()
+    let b = std.bytes.Bytes.with_capacity(58)
+    b.push_str("RIFF")
+    b.push_u32_le(data + 50)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(18)
+    b.push_u16_le(3)
+    b.push_u16_le(2)
+    b.push_u32_le(44_100)
+    b.push_u32_le(44_100 * 8)
+    b.push_u16_le(8)
+    b.push_u16_le(32)
+    b.push_u16_le(0)
+    b.push_str("fact")
+    b.push_u32_le(4)
+    b.push_u32_le(std.num.min<u64>(frames, 0xFFFF_FFFF).to_u32())
+    b.push_str("data")
+    b.push_u32_le(data)
+    b
+}
+
+priv fn write_test_wav(path: str, frames: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = player_wav_header(frames)
+    for i in 0..frames {
+        b.push_u32_le(player_wave(i).to_bits())
+        b.push_u32_le((-player_wave(i)).to_bits())
+    }
+    std.sys.Fs.write(path, b.into_vec())?
+}

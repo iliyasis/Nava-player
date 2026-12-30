@@ -2,7 +2,9 @@
 
 Nava is an offline-first music player for Windows, written in [Blood](https://blood-lang.org) 0.0.23. It is the rewrite of Bloodify on the same architecture: a pure model with `state` / `on` / `draw`, and threads that talk only through channels.
 
-**Status: local search branch.** The window shell opens on six pages (Home, Library, Playlists, Inbox, Downloads, Settings), in English (left-to-right) or Persian (right-to-left), with a language switch in the sidebar and on the Settings page. The library thread owns the SQLite + FTS5 catalog, answers browse and search requests over channels, and runs the import inbox. The Library page browses Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders, and has a full-text search bar: typing replaces facet browsing with matching tracks, supports field prefixes such as `artist:`, `album:`, `genre:`, `label:`, and `composer:`, pages results, and restores the previous facet view when cleared. The Inbox page stages a folder or a single audio file, identifies each track from real tags plus conservative filename/folder hints, scores its confidence, and shows every candidate in a review queue. A reviewer can edit the metadata, save it, reject the candidate (leaving the source untouched), or approve it as a Copy or a Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Staging uses BLAKE3 content hashes to avoid duplicate pending rows and flags matches against already-staged or approved files; approval re-hashes the source and refuses changed, missing, untitled or duplicate files. Playback, tag write-back, online metadata, playlists, downloads and visuals are not built yet. The earlier Bloodify app stays in `app/bloodify` for reference while the rewrite proceeds.
+**Status: local playback.** Click a track in Library or search to snapshot the current page into a queue. Navigating away preserves the queue. The English and Persian controls support previous, next, pause, resume, seek and volume. Playback advances automatically until the last queued track. Press Play to replay it or retry a failed track.
+
+The library thread owns the SQLite + FTS5 catalog, answers browse and search requests over channels, and runs the import inbox. The Inbox page stages a folder or a single audio file, identifies each track from real tags plus conservative filename/folder hints, scores its confidence, and shows every candidate in a review queue. A reviewer can edit the metadata, save it, reject the candidate (leaving the source untouched), or approve it as a Copy or a Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Staging uses BLAKE3 content hashes to avoid duplicate pending rows and flags matches against already-staged or approved files; approval re-hashes the source and refuses changed, missing, untitled or duplicate files.
 
 ## How it is put together
 
@@ -22,7 +24,9 @@ Nava is an offline-first music player for Windows, written in [Blood](https://bl
 - `fonts/`: Vazirmatn Regular, Medium, SemiBold and Bold, under the SIL Open Font License 1.1 (`Vazirmatn-OFL.txt`).
 - `sound` (package): tag reader extended in this branch with genre, composer and label for ID3 (including TXXX keys), MP4, FLAC and WAV INFO.
 
-The five thread kinds Bloodify was built on remain the plan: the window, the library thread, the player, the workers, and the visualizer. Only the window and the library thread exist in this branch.
+`main.blood` starts the library and player threads alongside the window. `player.blood` owns the decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. Workers and the visualizer are planned.
+
+`--play PATH [--silent]` plays one local file without opening the catalog. Silent mode drives the decoder and speaker buffer without an output device. Exit codes: 0 for completion, 1 for playback failure, 2 for invalid arguments.
 
 ## Import and review
 

@@ -72,6 +72,25 @@ pub struct TrackRow {
     pub duration_ms: u64 = 0
 }
 
+/// An independent copy of a track row, for queues and snapshots.
+pub fn copy_track(t: TrackRow) -> TrackRow {
+    TrackRow {
+        id: t.id,
+        path: t.path.clone(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        album_artist: t.album_artist.clone(),
+        album: t.album.clone(),
+        genre: t.genre.clone(),
+        year: t.year,
+        label: t.label.clone(),
+        composer: t.composer.clone(),
+        format: t.format.clone(),
+        folder: t.folder.clone(),
+        duration_ms: t.duration_ms,
+    }
+}
+
 /// One row of a library page: either a group in a facet or a track inside a facet/group.
 pub enum BrowseRow {
     Group(GroupRow)
@@ -242,6 +261,31 @@ pub struct ImportAction {
     pub error: str = ""
 }
 
+/// One load order for the player thread. `ticket` tags every answer so the window can drop
+/// news from an older track; `start_ms` seeks before playback begins.
+pub struct PlayerLoad {
+    pub ticket: u64 = 0
+    pub path: str = ""
+    pub start_ms: u64 = 0
+}
+
+/// Orders from the window to the player thread. The player owns only the open file and the
+/// speaker; the queue, selection and UI state stay on the window's thread.
+pub enum ToPlayer {
+    /// Stop what is playing and open `path`, then play from `start_ms`.
+    Load(PlayerLoad)
+    Pause
+    Resume
+    /// Move to `ms` in the open file, keeping the play/pause intent.
+    Seek(u64)
+    /// Set the speaker gain from 0.0 to 1.0.
+    Volume(f32)
+    /// Stop playback and close the open file.
+    Stop
+    /// Close the open file and speaker, then leave the thread.
+    Quit
+}
+
 /// Orders from the window to the library thread.
 pub enum ToLibrary {
     /// Ask for one page of the library.
@@ -271,4 +315,13 @@ pub enum News {
     Inbox(InboxPage)
     /// The result of an edit, approval or rejection.
     ImportDone(ImportAction)
+    /// The player opened a file and learned its exact length.
+    PlayerOpened { ticket: u64, duration_ms: u64 }
+    /// The player's heard position in milliseconds.
+    PlayerPosition { ticket: u64, position_ms: u64 }
+    /// The open track reached its end. The window decides what plays next.
+    PlayerEnded { ticket: u64 }
+    /// The player failed to open or play. `code` is a stable code (`missing`, `not-sound`,
+    /// `damaged`, `no-speaker`, `unplugged`, `speaker`).
+    PlayerError { ticket: u64, code: str }
 }
