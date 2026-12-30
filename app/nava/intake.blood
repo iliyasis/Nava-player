@@ -1,0 +1,550 @@
+/// Reading import candidates: real tags through `sound`, conservative filename and folder hints,
+/// a confidence score, a content hash and safe destination paths. Pure except for reading the
+/// source file; the catalog stores and files what this module finds.
+namespace nava
+
+/// The tag fields Nava reads, kept separate from `sound.Tags` so the pure heuristics are easy to
+/// test without a real media file.
+pub struct RawTags {
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub album_artist: str = ""
+    pub genre: str = ""
+    pub composer: str = ""
+    pub label: str = ""
+    pub year: str = ""
+    pub track: u64 = 0
+    pub disc: u64 = 0
+    pub seconds: f64 = 0.0
+    pub has_cover: bool = false
+}
+
+/// One inspected source file: the fields staged in the inbox plus the hash of its bytes.
+pub struct Extracted {
+    pub fields: ImportFields = ImportFields {}
+    pub content_hash: Vec<u8> = []
+}
+
+priv struct FilenameHint {
+    pub track: u64 = 0
+    pub artist: str = ""
+    pub title: str = ""
+}
+
+priv struct FolderHint {
+    pub album: str = ""
+    pub year: u64 = 0
+}
+
+/// The catalog's format name for a lower-case file extension, or "" when it is not audio.
+pub fn audio_format(ext: str) -> str {
+    match ext {
+        "mp3" => "mp3"
+        "flac" => "flac"
+        "m4a" | "m4b" => "m4a"
+        "aac" => "aac"
+        "ogg" | "oga" => "ogg"
+        "opus" => "opus"
+        "wav" | "wave" => "wav"
+        "wma" => "wma"
+        "aif" | "aiff" | "aifc" => "aiff"
+        "ape" => "ape"
+        "wv" => "wv"
+        "caf" => "caf"
+        _ => ""
+    }
+}
+
+pub fn is_audio_name(name: str) -> bool {
+    !audio_format(std.text.lower(std.path.extension(name) ?? "")).is_empty()
+}
+
+/// BLAKE3 over the file's bytes, as a 32-byte vector for SQLite BLOB storage.
+pub fn hash_bytes(bytes: [u8]) -> Vec<u8> {
+    let raw: [u8; 32] = std.hash.blake3(bytes)
+    let out: Vec<u8> = Vec.with_capacity(32)
+    for i in 0..32u64 { out.push(raw[i]) }
+    out
+}
+
+/// Hashes a file by reading all of its bytes; `.None` when it cannot be read.
+pub fn hash_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read(path)? } catch { _ => return .None }
+    .Some(hash_bytes(data))
+}
+
+/// Reads tags with `sound` and turns them into the small `RawTags` record. Unsupported or
+/// damaged files simply bring fewer tags.
+fn read_raw_tags(path: str) -> RawTags needs { std.sys.Fs } {
+    let tags = try { sound.read_tags(path)? } catch { _ => sound.Tags {} }
+    RawTags {
+        title: tags.title.clone(),
+        artist: tags.artist.clone(),
+        album: tags.album.clone(),
+        album_artist: tags.album_artist.clone(),
+        genre: tags.genre.clone(),
+        composer: tags.composer.clone(),
+        label: tags.label.clone(),
+        year: tags.year.clone(),
+        track: tags.track,
+        disc: tags.disc,
+        seconds: tags.seconds,
+        has_cover: tags.has_cover,
+    }
+}
+
+/// Inspects one file: content hash, tags where the format supports them, then heuristics.
+/// `.None` only when the file's bytes cannot be read at all.
+pub fn inspect_file(path: str, dest_root: str) -> Option<Extracted> needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read(path.clone())? } catch { _ => return .None }
+    let hash = hash_bytes(data)
+    let raw = read_raw_tags(path.clone())
+    .Some(Extracted { fields: candidate_from(path, dest_root, raw), content_hash: hash })
+}
+
+/// Walks `dir` recursively for audio files, skipping hidden entries and symlinks. Returns the
+/// paths in sorted order and the number of folders that could not be listed.
+pub fn collect_import_files(dir: str) -> (Vec<str>, u64) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let unread: u64 = 0
+    collect_into(dir, mut files, mut unread)
+    files.sort()
+    (files, unread)
+}
+
+priv fn collect_into(dir: str, mut files: Vec<str>, mut unread: u64) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => {
+        unread += 1
+        return
+    } }
+    for e in entries {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            collect_into(path, mut files, mut unread)
+        } else if e.kind is .File && is_audio_name(e.name) {
+            files.push(move path)
+        }
+    }
+}
+
+/// Builds the review fields for one file: tags win, filename and folder only fill gaps, so a
+/// missing or wrong tag becomes a visible low-confidence candidate rather than a silent guess.
+pub fn candidate_from(path: str, dest_root: str, tags: RawTags) -> ImportFields {
+    let source_folder = path_parent(path)
+    let stem = file_stem(path)
+    let from_name = parse_filename(stem)
+    let from_folder = folder_hint(source_folder)
+
+    let has_title_tag = !tags.title.trim().is_empty()
+    let has_artist_tag = !tags.artist.trim().is_empty()
+    let has_album_tag = !tags.album.trim().is_empty()
+    let has_album_artist_tag = !tags.album_artist.trim().is_empty()
+    let has_genre_tag = !tags.genre.trim().is_empty()
+    let has_composer_tag = !tags.composer.trim().is_empty()
+    let has_label_tag = !tags.label.trim().is_empty()
+    let tag_year = first_year(tags.year)
+    let has_year_tag = tag_year > 0
+
+    let title = if has_title_tag { tags.title.trim().clone() } else { from_name.title.clone() }
+    let artist = if has_artist_tag { tags.artist.trim().clone() } else { from_name.artist.clone() }
+    let album = if has_album_tag { tags.album.trim().clone() } else { from_folder.album.clone() }
+    let album_artist = if has_album_artist_tag {
+        tags.album_artist.trim().clone()
+    } else if !artist.is_empty() {
+        artist.clone()
+    } else {
+        ""
+    }
+    let year = if has_year_tag { tag_year } else { from_folder.year }
+    let track = if tags.track > 0 { tags.track } else { from_name.track }
+    let duration_ms = if tags.seconds > 0.0 { (tags.seconds * 1000.0).to_u64() } else { 0 }
+    let format = std.text.lower(std.path.extension(path_name(path)) ?? "")
+    let format_name = audio_format(format)
+
+    let confidence = score_confidence(
+        has_title_tag,
+        !title.is_empty(),
+        has_artist_tag,
+        !artist.is_empty(),
+        has_album_tag,
+        !album.is_empty(),
+        has_album_artist_tag,
+        !album_artist.is_empty(),
+        has_year_tag,
+        year > 0,
+        has_genre_tag,
+        has_composer_tag,
+        has_label_tag,
+        tags.has_cover,
+        duration_ms > 0,
+        track > 0,
+        !format_name.is_empty(),
+    )
+
+    ImportFields {
+        source_path: path.clone(),
+        dest_root: dest_root.clone(),
+        title,
+        artist,
+        album_artist,
+        album,
+        genre: tags.genre.trim().clone(),
+        year,
+        label: tags.label.trim().clone(),
+        composer: tags.composer.trim().clone(),
+        format: format_name,
+        folder: source_folder,
+        track,
+        disc: tags.disc,
+        duration_ms,
+        confidence,
+        has_cover: tags.has_cover,
+    }
+}
+
+/// Sums the confidence components: tags carry the score, heuristics and technical details carry
+/// less, so a fully tagged track lands high and a filename-only candidate lands low.
+fn score_confidence(
+    has_title_tag: bool,
+    has_title: bool,
+    has_artist_tag: bool,
+    has_artist: bool,
+    has_album_tag: bool,
+    has_album: bool,
+    has_album_artist_tag: bool,
+    has_album_artist: bool,
+    has_year_tag: bool,
+    has_year: bool,
+    has_genre_tag: bool,
+    has_composer_tag: bool,
+    has_label_tag: bool,
+    has_cover: bool,
+    has_duration: bool,
+    has_track: bool,
+    has_format: bool,
+) -> u64 {
+    let score: u64 = 0
+    if has_title_tag { score += 25 } else if has_title { score += 12 }
+    if has_artist_tag { score += 20 } else if has_artist { score += 10 }
+    if has_album_tag { score += 15 } else if has_album { score += 5 }
+    if has_album_artist_tag { score += 5 } else if has_album_artist { score += 3 }
+    if has_year_tag { score += 5 } else if has_year { score += 2 }
+    if has_genre_tag { score += 4 }
+    if has_composer_tag { score += 4 }
+    if has_label_tag { score += 4 }
+    if has_cover { score += 4 }
+    if has_duration { score += 4 }
+    if has_track { score += 3 }
+    if has_format { score += 3 }
+    std.num.min<u64>(score, 100)
+}
+
+pub fn confidence_label(score: u64) -> str {
+    if score >= 70 { "high" } else if score >= 40 { "medium" } else { "low" }
+}
+
+fn path_sep(c: u8) -> bool { c == 47 || c == 92 }
+
+/// The last component of a path, treating both `/` and `\` as separators so Windows paths
+/// work whether they came from the shell or from `std.path.join`.
+pub fn path_name(path: str) -> str {
+    let b: [u8] = path
+    let end = b.len()
+    while end > 0 && path_sep(b[end - 1]) { end -= 1 }
+    let i = end
+    while i > 0 && !path_sep(b[i - 1]) { i -= 1 }
+    path[i..end].clone()
+}
+
+/// The parent directory of a path using either slash, without reading the disk. The root of a
+/// drive or `/` stays intact; a path with no separator has no parent.
+pub fn path_parent(path: str) -> str {
+    let b: [u8] = path
+    let end = b.len()
+    while end > 0 && path_sep(b[end - 1]) { end -= 1 }
+    if end == 0 { return "".clone() }
+    let i = end
+    while i > 0 && !path_sep(b[i - 1]) { i -= 1 }
+    if i == 0 { return "".clone() }
+    let cut = i - 1
+    if cut == 0 { return path[..1].clone() }
+    if cut == 2 && b[1] == 58 { cut = 3 }
+    path[..cut].clone()
+}
+
+priv fn file_stem(path: str) -> str {
+    let name = path_name(path)
+    let dot = std.bytes.rfind_byte(name, '.') ?? name.len()
+    name[..dot].clone()
+}
+
+/// Reads `01 - Artist - Title`, `02. Title` and plain stems. Only ASCII track numbers and the
+/// spaced ` - ` separator are treated specially; anything else stays as part of the title.
+priv fn parse_filename(stem: str) -> FilenameHint {
+    let head: view str = stem.trim_view()
+    let b: [u8] = head
+    let track: u64 = 0
+    let rest: view str = head
+    let digits: u64 = 0
+    while digits < b.len() && digits < 3 && b[digits] >= 48 && b[digits] <= 57 { digits += 1 }
+    if digits > 0 && digits < b.len() && is_track_separator(b[digits]) {
+        let at = digits
+        while at < b.len() && is_track_separator(b[at]) { at += 1 }
+        if at > digits && at < b.len() {
+            let n: u64 = 0
+            for i in 0..digits { n = n * 10 + (b[i] - 48).to_u64() }
+            if n > 0 && n <= 999 {
+                track = n
+                rest = head[at..]
+            }
+        }
+    }
+    let text: str = rest.trim().clone()
+    let artist: str = ""
+    let title: str = text.clone()
+    let sep = find_spaced_dash(text)
+    if sep is .Some(at) {
+        let left = text[..at].trim()
+        let right = text[at + 3..].trim()
+        if !left.is_empty() && !right.is_empty() {
+            artist = left.clone()
+            title = right.clone()
+        }
+    }
+    FilenameHint { track, artist, title }
+}
+
+priv fn is_track_separator(c: u8) -> bool {
+    c == 32 || c == 45 || c == 46 || c == 41 || c == 95
+}
+
+/// Byte offset of the first ` - ` in ASCII-compatible text, or `.None`.
+priv fn find_spaced_dash(text: str) -> Option<u64> {
+    let b: [u8] = text
+    if b.len() < 3 { return .None }
+    let last = b.len() - 3
+    let i: u64 = 0
+    while i <= last {
+        if b[i] == 32 && b[i + 1] == 45 && b[i + 2] == 32 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Conservative parent-folder hints: a non-generic folder can suggest an album, and a year in
+/// its name suggests a year. Both are low-weight hints that review must confirm.
+priv fn folder_hint(folder: str) -> FolderHint {
+    if folder.is_empty() { return FolderHint {} }
+    let name = path_name(folder)
+    let clean = name.trim()
+    if clean.is_empty() || is_generic_folder(clean) { return FolderHint {} }
+    let year = find_year(clean)
+    let album = if clean.len() == 4 && is_all_digits(clean) && year > 0 { "" } else { clean.clone() }
+    FolderHint { album, year }
+}
+
+priv fn is_generic_folder(name: str) -> bool {
+    let low = std.text.lower(name)
+    low == "music" || low == "songs" || low == "audio" || low == "downloads" || low == "desktop"
+        || low == "documents" || low == "new folder" || low == "inbox" || low == "import"
+        || low == "imports" || low == "temp" || low == "tmp"
+}
+
+priv fn is_all_digits(text: str) -> bool {
+    let b: [u8] = text
+    if b.len() == 0 { return false }
+    for c in b {
+        if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+/// First four-digit year between 1900 and 2100 that stands on its own in `text`.
+pub fn find_year(text: str) -> u64 {
+    let b: [u8] = text
+    if b.len() < 4 { return 0 }
+    let last = b.len() - 4
+    let i: u64 = 0
+    while i <= last {
+        let starts = if i > 0 { !is_digit(b[i - 1]) } else { true }
+        let ends = (i + 4 == b.len()) || !is_digit(b[i + 4])
+        if starts && ends && is_digit(b[i]) && is_digit(b[i + 1]) && is_digit(b[i + 2]) && is_digit(b[i + 3]) {
+            let y = (b[i] - 48).to_u64() * 1000 + (b[i + 1] - 48).to_u64() * 100
+                + (b[i + 2] - 48).to_u64() * 10 + (b[i + 3] - 48).to_u64()
+            if y >= 1900 && y <= 2100 { return y }
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn first_year(text: str) -> u64 {
+    find_year(text)
+}
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+/// A filesystem-safe path component. Invalid Windows characters and control codes become `_`;
+/// trailing dots and spaces are dropped, reserved device names get a leading `_`, and long
+/// components are cut on a UTF-8 boundary.
+pub fn safe_component(text: str, fallback: str) -> str {
+    let clean = text.trim()
+    let b: [u8] = clean
+    let out = std.bytes.Bytes.new()
+    for i in 0..b.len() {
+        let c = b[i]
+        let bad = c < 32 || c == 60 || c == 62 || c == 58 || c == 34 || c == 47 || c == 92 || c == 124 || c == 63 || c == 42
+        if bad { out.push_byte(95) } else { out.push_byte(c) }
+    }
+    let made = out.into_str_lossy()
+    let s = made.trim().clone()
+    while !s.is_empty() && (s.ends_with(".") || s.ends_with(" ")) {
+        s = s[..s.len() - 1].clone()
+    }
+    if s.len() > 120 {
+        let cut = s.floor_char_boundary(120)
+        s = s[..cut].trim().clone()
+    }
+    if s.is_empty() { return fallback.clone() }
+    let dot = try { s.find(".")? } catch { _ => s.len() }
+    let base = s[..dot].clone()
+    if is_reserved_name(base) {
+        return "_${s}"
+    }
+    s
+}
+
+priv fn is_reserved_name(base: str) -> bool {
+    let low = std.text.lower(base)
+    low == "con" || low == "prn" || low == "aux" || low == "nul"
+        || low == "com1" || low == "com2" || low == "com3" || low == "com4" || low == "com5"
+        || low == "com6" || low == "com7" || low == "com8" || low == "com9"
+        || low == "lpt1" || low == "lpt2" || low == "lpt3" || low == "lpt4" || low == "lpt5"
+        || low == "lpt6" || low == "lpt7" || low == "lpt8" || low == "lpt9"
+}
+
+/// The planned destination for an approved import: `dest_root/Album Artist/Album/NN - Title.ext`.
+/// Album is omitted when unknown; a collision counter `n >= 2` adds ` (n)` before the extension.
+pub fn destination_path(dest_root: str, source_path: str, fields: ImportFields, n: u64) -> str {
+    let artist = if !fields.album_artist.trim().is_empty() {
+        fields.album_artist.trim().clone()
+    } else if !fields.artist.trim().is_empty() {
+        fields.artist.trim().clone()
+    } else {
+        "Unknown Artist".clone()
+    }
+    let album = fields.album.trim()
+    let title = if fields.title.trim().is_empty() { "Untitled" } else { fields.title.trim().clone() }
+    let base = safe_component(title, "Untitled")
+    if fields.track > 0 {
+        let num = if fields.track < 10 { "0${fields.track}" } else { "${fields.track}" }
+        base = "${num} - ${base}"
+    }
+    if n > 1 { base = "${base} (${n})" }
+    let ext = std.text.lower(std.path.extension(path_name(source_path)) ?? "")
+    let file = if ext.is_empty() { base } else { "${base}.${ext}" }
+    let artist_dir = safe_component(artist, "Unknown Artist")
+    let parent = if album.is_empty() {
+        std.path.join(dest_root, artist_dir)
+    } else {
+        let album_dir = safe_component(album, "Unknown Album")
+        std.path.join(std.path.join(dest_root, artist_dir), album_dir)
+    }
+    std.path.join(parent, file)
+}
+
+test "tags win, filename and folder hints fill gaps, and confidence follows the sources" {
+    let full = candidate_from("/in/loose/whatever.mp3", "/lib", RawTags {
+        title: "Barf",
+        artist: "Kourosh",
+        album: "Winter",
+        album_artist: "Kourosh",
+        genre: "Pop",
+        composer: "Yade",
+        label: "Nava",
+        year: "2020-03-01",
+        track: 3,
+        disc: 1,
+        seconds: 12.5,
+        has_cover: true,
+    })
+    assert full.title == "Barf" && full.artist == "Kourosh" && full.album == "Winter"
+    assert full.album_artist == "Kourosh" && full.year == 2020
+    assert full.genre == "Pop" && full.composer == "Yade" && full.label == "Nava"
+    assert full.track == 3 && full.disc == 1 && full.duration_ms == 12_500
+    assert full.format == "mp3" && full.folder == "/in/loose" && full.has_cover
+    assert full.confidence >= 90
+
+    // A filename hint: track number, then Artist - Title, plus an album hint from the folder.
+    let hint = candidate_from("/music/Start/02 - Parisa - Nava.flac", "/lib", RawTags {})
+    assert hint.track == 2 && hint.artist == "Parisa" && hint.title == "Nava"
+    assert hint.album == "Start" && hint.year == 0 && hint.format == "flac"
+    assert hint.album_artist == "Parisa"
+    assert hint.confidence < 40
+
+    // Generic folders do not become albums; a year in a named folder is only a hint.
+    let plain = candidate_from("/music/quiet.wav", "/lib", RawTags {})
+    assert plain.title == "quiet" && plain.artist.is_empty() && plain.album.is_empty()
+    assert plain.confidence < 20
+    let dated = candidate_from("/music/Album (2021)/track.ogg", "/lib", RawTags {})
+    assert dated.album == "Album (2021)" && dated.year == 2021 && dated.format == "ogg"
+    let year_only = candidate_from("/music/2022/track.m4a", "/lib", RawTags {})
+    assert year_only.album.is_empty() && year_only.year == 2022
+
+    // Windows backslash paths split the same way as forward-slash paths.
+    let win = candidate_from("C:\\Users\\me\\Music\\Winter\\03 - Parisa - Nava.mp3", "C:\\lib", RawTags {})
+    assert win.folder == "C:\\Users\\me\\Music\\Winter" && win.album == "Winter"
+    assert win.track == 3 && win.artist == "Parisa" && win.title == "Nava" && win.format == "mp3"
+    let win_root = candidate_from("D:\\music\\quiet.wav", "D:\\lib", RawTags {})
+    assert win_root.folder == "D:\\music" && win_root.album.is_empty() && win_root.title == "quiet"
+    assert path_name("C:\\dir\\song.flac") == "song.flac" && path_parent("C:\\dir\\song.flac") == "C:\\dir"
+    assert path_parent("C:\\song.flac") == "C:\\" && path_parent("/song.flac") == "/" && path_parent("song.flac").is_empty()
+}
+
+test "destination paths are organized, sanitized and collision-safe" {
+    let f = ImportFields {
+        title: "T?",
+        artist: "AC/DC",
+        album_artist: "",
+        album: "Back: In Black",
+        track: 3,
+        format: "flac",
+    }
+    let one = destination_path("/lib", "/in/song.flac", f, 1)
+    assert one == "/lib/AC_DC/Back_ In Black/03 - T_.flac"
+    let two = destination_path("/lib", "/in/song.flac", f, 2)
+    assert two == "/lib/AC_DC/Back_ In Black/03 - T_ (2).flac"
+    // Reserved device names and empty metadata fall back safely.
+    let odd = ImportFields { title: "CON", artist: " ", album: " ", format: "mp3" }
+    assert destination_path("/lib", "/in/a.MP3", odd, 1) == "/lib/Unknown Artist/_CON.mp3"
+    let no_album = ImportFields { title: "Dawn", artist: "Parisa", format: "mp3" }
+    assert destination_path("/lib", "/in/a.mp3", no_album, 1) == "/lib/Parisa/Dawn.mp3"
+}
+
+test "collecting import files walks audio, skips hidden and reports unread folders" {
+    provide { std.sys.MemFs } {
+        let _ = std.sys.Fs.make_dir_all("/in/Album")?
+        let zero: Vec<u8> = []
+        let _ = std.sys.Fs.write("/in/Album/b.MP3", zero.clone())?
+        let _ = std.sys.Fs.write("/in/a.flac", zero.clone())?
+        let _ = std.sys.Fs.write("/in/notes.txt", zero.clone())?
+        let _ = std.sys.Fs.write("/in/.hidden.mp3", zero.clone())?
+        let (files, unread) = collect_import_files("/in")
+        assert files.len() == 2 && unread == 0
+        assert files[0].ends_with("Album/b.MP3") && files[1].ends_with("/a.flac")
+        let (none, bad) = collect_import_files("/missing")
+        assert none.is_empty() && bad == 1
+        // Inspecting a real file gives a stable hash and filename fallback; a missing one gives None.
+        let _ = std.sys.Fs.write("/in/a.flac", std.bytes.of_str("nava bytes"))?
+        let got = inspect_file("/in/a.flac", "/lib")
+        assert got is .Some
+        let .Some(got) = got else { assert false; return }
+        assert got.content_hash == hash_bytes(std.bytes.of_str("nava bytes"))
+        assert got.fields.title == "a" && got.fields.format == "flac" && got.fields.dest_root == "/lib"
+        let hashed = hash_file("/in/a.flac") ?? []
+        assert hashed == got.content_hash
+        assert inspect_file("/in/missing.flac", "/lib").is_none()
+    }
+}

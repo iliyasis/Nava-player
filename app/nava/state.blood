@@ -41,12 +41,87 @@ pub struct BrowseState {
     pub error: str = ""
 }
 
+/// A metadata field the review editor can change.
+@derive(Copy, Eq)
+pub enum ImportField {
+    Title
+    Artist
+    AlbumArtist
+    Album
+    Genre
+    Year
+    Label
+    Composer
+    Track
+    Disc
+}
+
+/// Which review action the library thread is currently answering.
+@derive(Copy, Eq)
+pub enum ActionKind {
+    None
+    Edit
+    Approve
+    Reject
+}
+
+/// The last successful inbox action, so the page can confirm it in the current language.
+@derive(Copy, Eq)
+pub enum Notice {
+    None
+    Staged
+    Saved
+    Approved
+    Rejected
+}
+
+/// The Inbox page's view of staged files, paging, the selected draft and one-shot orders.
+pub struct InboxState {
+    /// Bumped for every inbox page question; answers to older questions are ignored.
+    pub req: u64 = 0
+    pub offset: u64 = 0
+    pub limit: u64 = 10
+    pub loading: bool = false
+    pub total: u64 = 0
+    pub approved: u64 = 0
+    pub rejected: u64 = 0
+    pub rows: Vec<ImportRow> = []
+    pub error: str = ""
+    /// The pending import whose metadata is open in the editor, or 0.
+    pub selected: u64 = 0
+    pub draft: ImportFields = ImportFields {}
+    /// True after a field changes until the draft is saved or another row is selected.
+    pub draft_dirty: bool = false
+    pub mode: ImportMode = .Copy
+    /// Folder typed into the Inbox to stage next, and its optional destination root.
+    pub source: str = ""
+    pub dest: str = ""
+    pub staging: bool = false
+    pub busy: bool = false
+    pub busy_kind: ActionKind = .None
+    /// Stable error code from the last stage or review action, empty on success.
+    pub action_error: str = ""
+    pub notice: Notice = .None
+    pub notice_detail: str = ""
+    pub last_summary: ImportSummary = ImportSummary {}
+    /// One-shot orders. The window loop sends a request when a sequence number changes.
+    pub stage_seq: u64 = 0
+    pub stage_target: ImportRequest = ImportRequest {}
+    pub edit_seq: u64 = 0
+    pub edit_target: EditImportRequest = EditImportRequest {}
+    pub approve_seq: u64 = 0
+    pub approve_target: ApproveRequest = ApproveRequest {}
+    pub reject_seq: u64 = 0
+    pub reject_target: RejectRequest = RejectRequest {}
+}
+
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
     pub page: Page = .Home
     pub lang: Lang = .En
     pub catalog: CatalogStatus = CatalogStatus {}
     pub browse: BrowseState = BrowseState {}
+    pub inbox: InboxState = InboxState {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -75,6 +150,7 @@ pub fn Page.note_key(p: Page) -> Key {
 pub fn State.go(mut s: State, p: Page) {
     s.page = p
     if p == .Library { s.reload_browse() }
+    if p == .Inbox { s.reload_inbox() }
 }
 
 /// Chooses the interface language. Pure; the window's loop saves it.
@@ -152,6 +228,144 @@ pub fn State.step_browse(mut s: State, dir: i64) {
     s.reload_browse()
 }
 
+/// Asks for the current inbox page again, keeping the rows visible while it loads.
+pub fn State.reload_inbox(mut s: State) {
+    s.inbox.req += 1
+    s.inbox.loading = true
+    s.inbox.error = ""
+}
+
+/// Number of pages of pending inbox rows.
+pub fn InboxState.page_count(i: InboxState) -> u64 {
+    if i.total == 0 || i.limit == 0 { return 0 }
+    (i.total + i.limit - 1) / i.limit
+}
+
+/// Moves one page back or forward in the inbox, selecting nothing until the answer arrives.
+pub fn State.step_inbox(mut s: State, dir: i64) {
+    let limit = s.inbox.limit
+    if limit == 0 { return }
+    let page = s.inbox.offset / limit
+    let pages = s.inbox.page_count()
+    let target = if dir < 0 {
+        if page == 0 { return }
+        page - 1
+    } else {
+        if page + 1 >= pages { return }
+        page + 1
+    }
+    s.inbox.offset = target * limit
+    s.inbox.rows = []
+    s.inbox.selected = 0
+    s.inbox.draft = ImportFields {}
+    s.inbox.draft_dirty = false
+    s.reload_inbox()
+}
+
+/// Selects a pending row from the current page and loads its fields into the editor.
+pub fn State.open_import(mut s: State, id: u64) {
+    for row in s.inbox.rows {
+        if row.id == id && row.status == "pending" {
+            s.inbox.selected = id
+            s.inbox.draft = copy_fields(row.fields)
+            s.inbox.draft_dirty = false
+            s.inbox.action_error = ""
+            return
+        }
+    }
+}
+
+/// Changes one draft field. Numeric fields parse to zero when they are empty or not a number.
+pub fn State.edit_import_field(mut s: State, field: ImportField, text: str) {
+    if s.inbox.selected == 0 || s.inbox.busy { return }
+    s.inbox.draft_dirty = true
+    s.inbox.action_error = ""
+    match field {
+        .Title => { s.inbox.draft.title = text.clone() }
+        .Artist => { s.inbox.draft.artist = text.clone() }
+        .AlbumArtist => { s.inbox.draft.album_artist = text.clone() }
+        .Album => { s.inbox.draft.album = text.clone() }
+        .Genre => { s.inbox.draft.genre = text.clone() }
+        .Year => { s.inbox.draft.year = std.num.parse_u64(text.trim()) ?? 0 }
+        .Label => { s.inbox.draft.label = text.clone() }
+        .Composer => { s.inbox.draft.composer = text.clone() }
+        .Track => { s.inbox.draft.track = std.num.parse_u64(text.trim()) ?? 0 }
+        .Disc => { s.inbox.draft.disc = std.num.parse_u64(text.trim()) ?? 0 }
+    }
+}
+
+pub fn State.set_import_source(mut s: State, text: str) {
+    s.inbox.source = text.clone()
+}
+
+pub fn State.set_import_dest(mut s: State, text: str) {
+    s.inbox.dest = text.clone()
+}
+
+pub fn State.set_import_mode(mut s: State, mode: ImportMode) {
+    if s.inbox.busy { return }
+    s.inbox.mode = mode
+}
+
+/// Queues one folder to stage. Does nothing while another stage is running or the path is empty.
+pub fn State.stage_import(mut s: State) {
+    if s.inbox.staging { return }
+    let source = s.inbox.source.trim().clone()
+    if source.is_empty() {
+        s.inbox.action_error = "source-empty".clone()
+        s.inbox.notice = .None
+        return
+    }
+    s.inbox.action_error = ""
+    s.inbox.notice = .None
+    s.inbox.notice_detail = ""
+    s.inbox.stage_target = ImportRequest { source, dest_root: s.inbox.dest.trim().clone() }
+    s.inbox.stage_seq += 1
+    s.inbox.staging = true
+}
+
+/// Queues saving the selected draft.
+pub fn State.save_import(mut s: State) {
+    if s.inbox.busy || s.inbox.selected == 0 { return }
+    s.inbox.busy = true
+    s.inbox.busy_kind = .Edit
+    s.inbox.action_error = ""
+    s.inbox.notice = .None
+    s.inbox.edit_target = EditImportRequest { id: s.inbox.selected, fields: copy_fields(s.inbox.draft) }
+    s.inbox.edit_seq += 1
+}
+
+/// Queues approving the selected draft with its current edits and move/copy choice.
+pub fn State.approve_selected(mut s: State) {
+    if s.inbox.busy || s.inbox.selected == 0 { return }
+    if s.inbox.draft.title.trim().is_empty() {
+        s.inbox.action_error = "title".clone()
+        s.inbox.notice = .None
+        return
+    }
+    s.inbox.busy = true
+    s.inbox.busy_kind = .Approve
+    s.inbox.action_error = ""
+    s.inbox.notice = .None
+    s.inbox.approve_target = ApproveRequest {
+        id: s.inbox.selected,
+        mode: s.inbox.mode,
+        fields: copy_fields(s.inbox.draft),
+    }
+    s.inbox.approve_seq += 1
+}
+
+/// Queues rejecting the selected pending row. The source file stays untouched.
+pub fn State.reject_selected(mut s: State) {
+    if s.inbox.busy || s.inbox.selected == 0 { return }
+    s.inbox.busy = true
+    s.inbox.busy_kind = .Reject
+    s.inbox.action_error = ""
+    s.inbox.notice = .None
+    s.inbox.reject_target = RejectRequest { id: s.inbox.selected }
+    s.inbox.reject_seq += 1
+}
+
 /// Takes in news from another thread. Pure.
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
@@ -169,6 +383,74 @@ pub fn State.hear(mut s: State, move n: News) {
             s.browse.total = page.total
             s.browse.rows = page.rows
             s.browse.error = page.error
+        }
+        .Imported(summary) => {
+            s.inbox.staging = false
+            s.inbox.last_summary = summary
+            if !s.inbox.last_summary.error.is_empty() {
+                s.inbox.action_error = s.inbox.last_summary.error.clone()
+                s.inbox.notice = .None
+            } else {
+                s.inbox.action_error = ""
+                s.inbox.notice = .Staged
+                s.inbox.notice_detail = ""
+            }
+            s.reload_inbox()
+        }
+        .Inbox(page) => {
+            if page.req != s.inbox.req { return }
+            s.inbox.loading = false
+            s.inbox.offset = page.offset
+            s.inbox.total = page.total
+            s.inbox.approved = page.approved
+            s.inbox.rejected = page.rejected
+            s.inbox.rows = page.rows
+            s.inbox.error = page.error
+            // Keep a row that still exists; otherwise select the first pending row.
+            let keep = 0u64
+            for row in s.inbox.rows {
+                if row.id == s.inbox.selected { keep = row.id }
+            }
+            if keep == 0 {
+                s.inbox.selected = 0
+                s.inbox.draft = ImportFields {}
+                s.inbox.draft_dirty = false
+                if s.inbox.rows.len() > 0 {
+                    s.inbox.selected = s.inbox.rows[0].id
+                    s.inbox.draft = copy_fields(s.inbox.rows[0].fields)
+                }
+            } else if !s.inbox.draft_dirty {
+                for row in s.inbox.rows {
+                    if row.id == s.inbox.selected {
+                        s.inbox.draft = copy_fields(row.fields)
+                    }
+                }
+            }
+        }
+        .ImportDone(action) => {
+            let kind = s.inbox.busy_kind
+            s.inbox.busy = false
+            s.inbox.busy_kind = .None
+            if action.ok {
+                s.inbox.action_error = ""
+                s.inbox.notice = match kind {
+                    .Edit => .Saved
+                    .Approve => .Approved
+                    .Reject => .Rejected
+                    .None => .None
+                }
+                s.inbox.notice_detail = if kind == .Approve { action.path.clone() } else { "".clone() }
+                if kind == .Edit { s.inbox.draft_dirty = false }
+                if kind == .Approve || kind == .Reject {
+                    s.inbox.selected = 0
+                    s.inbox.draft = ImportFields {}
+                    s.inbox.draft_dirty = false
+                }
+            } else {
+                s.inbox.action_error = action.error.clone()
+                s.inbox.notice = .None
+            }
+            s.reload_inbox()
         }
     }
 }
@@ -238,4 +520,132 @@ test "every page has a title key and a note key" {
         assert !Lang.En.text(p.note_key()).is_empty()
         assert !Lang.Fa.text(p.note_key()).is_empty()
     }
+}
+
+test "inbox paging, selection, draft edits and review answers stay pure" {
+    let s = State {}
+    s.go(.Inbox)
+    assert s.page is .Inbox && s.inbox.req == 1 && s.inbox.loading
+    // Stale inbox answers are dropped.
+    s.hear(.Inbox(InboxPage { req: 0, offset: 0, total: 99 }))
+    assert s.inbox.loading && s.inbox.total == 0
+    s.hear(.Inbox(InboxPage {
+        req: 1,
+        offset: 0,
+        total: 12,
+        approved: 1,
+        rejected: 2,
+        rows: [
+            ImportRow { id: 5, fields: ImportFields { title: "One", artist: "A", track: 2 }, status: "pending".clone() },
+            ImportRow { id: 4, fields: ImportFields { title: "Two", artist: "B" }, status: "pending".clone() },
+        ],
+    }))
+    assert !s.inbox.loading && s.inbox.total == 12 && s.inbox.approved == 1 && s.inbox.rejected == 2
+    assert s.inbox.page_count() == 2 && s.inbox.rows.len() == 2
+    assert s.inbox.selected == 5 && s.inbox.draft.title == "One" && s.inbox.draft.track == 2
+
+    s.open_import(4)
+    assert s.inbox.selected == 4 && s.inbox.draft.title == "Two" && !s.inbox.draft_dirty
+    s.edit_import_field(.Title, "Two Edited")
+    s.edit_import_field(.Year, "2024")
+    s.edit_import_field(.Label, "Imprint")
+    s.edit_import_field(.Composer, "Writer")
+    s.edit_import_field(.Track, "7")
+    s.edit_import_field(.Disc, "2")
+    assert s.inbox.draft.title == "Two Edited" && s.inbox.draft.year == 2024
+    assert s.inbox.draft.label == "Imprint" && s.inbox.draft.composer == "Writer"
+    assert s.inbox.draft.track == 7 && s.inbox.draft.disc == 2 && s.inbox.draft_dirty
+    s.edit_import_field(.Year, "not a year")
+    s.edit_import_field(.Disc, "")
+    assert s.inbox.draft.year == 0 && s.inbox.draft.disc == 0
+
+    s.save_import()
+    assert s.inbox.busy && s.inbox.busy_kind is .Edit && s.inbox.edit_seq == 1
+    assert s.inbox.edit_target.id == 4 && s.inbox.edit_target.fields.title == "Two Edited"
+    s.save_import()
+    assert s.inbox.edit_seq == 1
+    s.hear(.ImportDone(ImportAction { id: 4, ok: true }))
+    assert !s.inbox.busy && s.inbox.busy_kind is .None && s.inbox.notice is .Saved
+    assert !s.inbox.draft_dirty && s.inbox.action_error.is_empty()
+    assert s.inbox.loading && s.inbox.req == 2
+    // The refreshed page keeps the selected row and picks up its saved fields.
+    let saved_row = ImportRow { id: 4, fields: ImportFields { title: "Two Edited", artist: "B", year: 2024 }, status: "pending".clone() }
+    s.hear(.Inbox(InboxPage { req: 2, offset: 0, total: 12, rows: [saved_row] }))
+    assert s.inbox.selected == 4 && s.inbox.draft.title == "Two Edited" && s.inbox.draft.year == 2024
+
+    // A later page answer refreshes the draft only while it has no unsaved edits.
+    s.edit_import_field(.Title, "Still Typing")
+    let refreshed = ImportRow { id: 4, fields: ImportFields { title: "Server Title" }, status: "pending".clone() }
+    s.hear(.Inbox(InboxPage { req: 2, offset: 0, total: 12, rows: [refreshed] }))
+    assert s.inbox.draft.title == "Still Typing"
+
+    s.step_inbox(1)
+    assert s.inbox.offset == 10 && s.inbox.selected == 0 && s.inbox.draft.title.is_empty()
+    assert s.inbox.req == 3 && s.inbox.loading && s.inbox.rows.is_empty()
+    s.step_inbox(1)
+    assert s.inbox.offset == 10 && s.inbox.req == 3
+    s.hear(.Inbox(InboxPage { req: 3, offset: 10, total: 12, rows: [ImportRow { id: 3, fields: ImportFields { title: "Last" }, status: "pending".clone() }] }))
+    assert s.inbox.selected == 3 && s.inbox.draft.title == "Last"
+    s.step_inbox(-1)
+    assert s.inbox.offset == 0 && s.inbox.req == 4
+    s.hear(.Inbox(InboxPage { req: 4, offset: 0, total: 12, rows: [
+        ImportRow { id: 5, fields: ImportFields { title: "One", artist: "A", track: 2 }, status: "pending".clone() },
+        ImportRow { id: 4, fields: ImportFields { title: "Two", artist: "B" }, status: "pending".clone() },
+    ] }))
+    assert s.inbox.selected == 5 && s.inbox.draft.title == "One"
+
+    // Reject clears selection after a successful answer.
+    s.reject_selected()
+    assert s.inbox.busy && s.inbox.busy_kind is .Reject && s.inbox.reject_seq == 1
+    s.hear(.ImportDone(ImportAction { id: 5, ok: true }))
+    assert !s.inbox.busy && s.inbox.notice is .Rejected && s.inbox.selected == 0
+    assert s.inbox.req == 5
+}
+
+test "inbox staging, notices and action errors are tracked without side effects" {
+    let s = State {}
+    s.stage_import()
+    assert s.inbox.action_error == "source-empty" && s.inbox.stage_seq == 0 && !s.inbox.staging
+    s.set_import_source("  D:/music  ")
+    s.set_import_dest("  D:/lib  ")
+    s.stage_import()
+    assert s.inbox.stage_seq == 1 && s.inbox.staging && s.inbox.action_error.is_empty()
+    assert s.inbox.stage_target.source == "D:/music" && s.inbox.stage_target.dest_root == "D:/lib"
+    s.stage_import()
+    assert s.inbox.stage_seq == 1
+    s.hear(.Imported(ImportSummary { source: "D:/music", dest_root: "D:/lib", found: 3, staged: 2, already_pending: 1, error: "catalog: boom" }))
+    assert !s.inbox.staging && s.inbox.action_error == "catalog: boom" && s.inbox.notice is .None
+    assert s.inbox.last_summary.found == 3 && s.inbox.last_summary.staged == 2
+    assert s.inbox.loading && s.inbox.req == 1
+    s.hear(.Inbox(InboxPage { req: 1, offset: 0, total: 1, rows: [ImportRow { id: 9, fields: ImportFields { title: "" }, status: "pending".clone() }] }))
+    assert s.inbox.selected == 9
+
+    // Approving an untitled draft is refused before sending an order.
+    s.approve_selected()
+    assert s.inbox.action_error == "title" && s.inbox.approve_seq == 0 && !s.inbox.busy
+    s.edit_import_field(.Title, "Ready")
+    s.set_import_mode(.Move)
+    s.approve_selected()
+    assert s.inbox.busy && s.inbox.busy_kind is .Approve && s.inbox.approve_seq == 1
+    assert s.inbox.approve_target.id == 9 && s.inbox.approve_target.mode is .Move
+    s.set_import_mode(.Copy)
+    assert s.inbox.mode is .Move
+    s.hear(.ImportDone(ImportAction { id: 9, ok: false, error: "source-missing".clone() }))
+    assert !s.inbox.busy && s.inbox.action_error == "source-missing" && s.inbox.notice is .None
+    assert s.inbox.selected == 9 && s.inbox.draft.title == "Ready"
+
+    s.approve_selected()
+    assert s.inbox.approve_seq == 2
+    s.hear(.ImportDone(ImportAction { id: 9, ok: true, path: "D:/lib/A/B/01 - Ready.flac".clone() }))
+    assert !s.inbox.busy && s.inbox.notice is .Approved && s.inbox.action_error.is_empty()
+    assert s.inbox.notice_detail == "D:/lib/A/B/01 - Ready.flac"
+    // Both a failed and a successful action reload the queue to refresh its flags.
+    assert s.inbox.selected == 0 && s.inbox.draft.title.is_empty() && s.inbox.req == 3
+
+    // A successful stage reports its counts and reloads the queue.
+    s.set_import_source("D:/more")
+    s.stage_import()
+    s.hear(.Imported(ImportSummary { source: "D:/more", dest_root: "", found: 2, staged: 2 }))
+    assert !s.inbox.staging && s.inbox.notice is .Staged && s.inbox.action_error.is_empty()
+    assert s.inbox.last_summary.staged == 2 && s.inbox.req == 4
 }

@@ -82,6 +82,70 @@ pub enum Key {
     LibBack
     LibUnknown
     LibOf
+    InboxStageTitle
+    InboxStageHint
+    InboxSource
+    InboxDest
+    InboxStage
+    InboxStaging
+    InboxPending
+    InboxApproved
+    InboxRejected
+    InboxFound
+    InboxStagedCount
+    InboxAlready
+    InboxUnreadableCount
+    InboxReviewTitle
+    InboxEmptyTitle
+    InboxEmptyNote
+    InboxLoading
+    InboxError
+    InboxSelect
+    InboxUntitled
+    InboxConfHigh
+    InboxConfMedium
+    InboxConfLow
+    InboxDup
+    InboxDupOf
+    InboxSourcePath
+    InboxDestRoot
+    InboxFieldTitle
+    InboxFieldArtist
+    InboxFieldAlbumArtist
+    InboxFieldAlbum
+    InboxFieldGenre
+    InboxFieldYear
+    InboxFieldLabel
+    InboxFieldComposer
+    InboxFieldTrack
+    InboxFieldDisc
+    InboxModeLabel
+    InboxModeCopy
+    InboxModeMove
+    InboxSave
+    InboxApprove
+    InboxReject
+    InboxWorking
+    InboxUnsaved
+    InboxActionFailed
+    NoticeStaged
+    NoticeSaved
+    NoticeApproved
+    NoticeRejected
+    ErrSourceEmpty
+    ErrSourceMissing
+    ErrSourceUnreadable
+    ErrTitleRequired
+    ErrDestMissing
+    ErrDestExhausted
+    ErrSourceChanged
+    ErrCopyFailed
+    ErrNotFound
+    ErrNotPending
+    ErrDuplicate
+    ErrUnavailable
+    ErrCatalog
+    ErrIo
 }
 
 /// The label a facet shows in the Library rail and header.
@@ -218,7 +282,7 @@ fn en(k: Key) -> str {
         .NoteHome => "Your music, on your machine. No account, no telemetry, no network required."
         .NoteLibrary => "Browse tracks, albums, artists, genres, years, labels, composers, formats and folders from the local catalog."
         .NotePlaylists => "Hand-built and rule-based playlists, with edits that show at once and can be undone."
-        .NoteInbox => "Files and folders dropped here are identified, checked for doubt, and only then filed."
+        .NoteInbox => "Stage a folder or audio file, check the identified metadata in a review queue, and only then copy or move it into the library."
         .NoteDownloads => "Optional searches and downloads from sources you choose. Nothing is fetched automatically."
         .NoteSettings => "Language, folders, audio, visualizers and online services. All optional; the player works without them."
         .NotBuiltYet => "Not built yet. More of this page arrives in later steps."
@@ -269,6 +333,70 @@ fn en(k: Key) -> str {
         .LibBack => "Back"
         .LibUnknown => "Unknown"
         .LibOf => "of"
+        .InboxStageTitle => "Stage music for review"
+        .InboxStageHint => "Type a folder or one audio file path, choose where approved files go, then stage it. Nothing is filed until you review and approve it."
+        .InboxSource => "Source folder or audio file"
+        .InboxDest => "Library destination folder"
+        .InboxStage => "Stage for review"
+        .InboxStaging => "Staging..."
+        .InboxPending => "pending"
+        .InboxApproved => "approved"
+        .InboxRejected => "rejected"
+        .InboxFound => "found"
+        .InboxStagedCount => "staged"
+        .InboxAlready => "already pending"
+        .InboxUnreadableCount => "unreadable"
+        .InboxReviewTitle => "Review queue"
+        .InboxEmptyTitle => "Nothing is waiting for review"
+        .InboxEmptyNote => "Stage a folder above. Audio files appear here with metadata guesses and a confidence score for you to check before they enter the library."
+        .InboxLoading => "Reading the review queue..."
+        .InboxError => "The review queue could not be read."
+        .InboxSelect => "Select a pending file on the left to review and edit its metadata."
+        .InboxUntitled => "Untitled"
+        .InboxConfHigh => "High confidence"
+        .InboxConfMedium => "Medium confidence"
+        .InboxConfLow => "Low confidence"
+        .InboxDup => "Possible duplicate"
+        .InboxDupOf => "Matches"
+        .InboxSourcePath => "Source file"
+        .InboxDestRoot => "Destination root"
+        .InboxFieldTitle => "Title"
+        .InboxFieldArtist => "Artist"
+        .InboxFieldAlbumArtist => "Album artist"
+        .InboxFieldAlbum => "Album"
+        .InboxFieldGenre => "Genre"
+        .InboxFieldYear => "Year"
+        .InboxFieldLabel => "Label"
+        .InboxFieldComposer => "Composer"
+        .InboxFieldTrack => "Track"
+        .InboxFieldDisc => "Disc"
+        .InboxModeLabel => "When approved"
+        .InboxModeCopy => "Copy"
+        .InboxModeMove => "Move"
+        .InboxSave => "Save edits"
+        .InboxApprove => "Approve and file"
+        .InboxReject => "Reject"
+        .InboxWorking => "Working..."
+        .InboxUnsaved => "Unsaved changes"
+        .InboxActionFailed => "Could not complete that action."
+        .NoticeStaged => "Folder staged for review."
+        .NoticeSaved => "Metadata saved."
+        .NoticeApproved => "Approved and filed at"
+        .NoticeRejected => "Rejected. The source file was left untouched."
+        .ErrSourceEmpty => "Enter a source folder or audio file."
+        .ErrSourceMissing => "The source folder or file was not found."
+        .ErrSourceUnreadable => "The source file could not be read."
+        .ErrTitleRequired => "A title is required before filing."
+        .ErrDestMissing => "Choose a destination folder first."
+        .ErrDestExhausted => "Could not find a free destination name."
+        .ErrSourceChanged => "The source file changed after it was staged. Reject it and stage it again."
+        .ErrCopyFailed => "The file could not be copied into the library."
+        .ErrNotFound => "That review item no longer exists."
+        .ErrNotPending => "That item has already been reviewed."
+        .ErrDuplicate => "This file duplicates"
+        .ErrUnavailable => "The local catalog is unavailable."
+        .ErrCatalog => "The catalog reported an error:"
+        .ErrIo => "File error:"
     }
 }
 
@@ -289,7 +417,7 @@ fn fa(k: Key) -> str {
         .NoteHome => "موسیقی‌ات، روی دستگاه خودت. بدون حساب کاربری، بدون ردیابی، بدون نیاز به شبکه."
         .NoteLibrary => "آهنگ‌ها، آلبوم‌ها، هنرمندان، سبک‌ها، سال‌ها، ناشران، آهنگسازان، قالب‌ها و پوشه‌ها را از کاتالوگ محلی مرور کنید."
         .NotePlaylists => "پلی‌لیست‌های دست‌ساز و قاعده‌محور، با ویرایش‌های فوری و قابل بازگشت."
-        .NoteInbox => "فایل‌ها و پوشه‌هایی که اینجا رها شوند شناسایی، بررسی و تنها در صورت اطمینان بایگانی می‌شوند."
+        .NoteInbox => "پوشه یا فایل صوتی را به صف بیفزایید، اطلاعات شناسایی‌شده را در صف بررسی کنید و تنها سپس آن را به کتابخانه رونوشت یا منتقل کنید."
         .NoteDownloads => "جست‌وجو و دانلود اختیاری از منابع انتخابی شما. هیچ چیزی خودکار دریافت نمی‌شود."
         .NoteSettings => "زبان، پوشه‌ها، صدا، مصورسازی‌ها و سرویس‌های آنلاین. همه اختیاری‌اند؛ پخش‌کننده بدون آن‌ها هم کار می‌کند."
         .NotBuiltYet => "هنوز ساخته نشده است. بخش‌های بیشتری از این صفحه در گام‌های بعدی می‌آید."
@@ -340,6 +468,70 @@ fn fa(k: Key) -> str {
         .LibBack => "بازگشت"
         .LibUnknown => "نامشخص"
         .LibOf => "از"
+        .InboxStageTitle => "افزودن موسیقی به صف بررسی"
+        .InboxStageHint => "مسیر یک پوشه یا یک فایل صوتی را بنویسید، پوشهٔ مقصد فایل‌های تأییدشده را انتخاب کنید و آن را به صف بیفزایید. تا زمانی که بررسی و تأیید نکنید چیزی بایگانی نمی‌شود."
+        .InboxSource => "پوشه یا فایل صوتی مبدأ"
+        .InboxDest => "پوشهٔ مقصد کتابخانه"
+        .InboxStage => "افزودن به صف بررسی"
+        .InboxStaging => "در حال افزودن..."
+        .InboxPending => "در انتظار"
+        .InboxApproved => "تأییدشده"
+        .InboxRejected => "ردشده"
+        .InboxFound => "پیدا شد"
+        .InboxStagedCount => "به صف رفت"
+        .InboxAlready => "از قبل در صف"
+        .InboxUnreadableCount => "ناخوانا"
+        .InboxReviewTitle => "صف بررسی"
+        .InboxEmptyTitle => "چیزی در انتظار بررسی نیست"
+        .InboxEmptyNote => "پوشه‌ای را در بالا به صف بیفزایید. فایل‌های صوتی همراه با حدس اطلاعات و امتیاز اطمینان اینجا نمایش داده می‌شوند تا پیش از ورود به کتابخانه بررسی کنید."
+        .InboxLoading => "در حال خواندن صف بررسی..."
+        .InboxError => "خواندن صف بررسی ممکن نشد."
+        .InboxSelect => "برای بررسی و ویرایش اطلاعات، یک فایل در انتظار را انتخاب کنید."
+        .InboxUntitled => "بدون عنوان"
+        .InboxConfHigh => "اطمینان بالا"
+        .InboxConfMedium => "اطمینان متوسط"
+        .InboxConfLow => "اطمینان کم"
+        .InboxDup => "احتمال تکرار"
+        .InboxDupOf => "مشابه"
+        .InboxSourcePath => "فایل مبدأ"
+        .InboxDestRoot => "ریشهٔ مقصد"
+        .InboxFieldTitle => "عنوان"
+        .InboxFieldArtist => "هنرمند"
+        .InboxFieldAlbumArtist => "هنرمند آلبوم"
+        .InboxFieldAlbum => "آلبوم"
+        .InboxFieldGenre => "سبک"
+        .InboxFieldYear => "سال"
+        .InboxFieldLabel => "ناشر"
+        .InboxFieldComposer => "آهنگساز"
+        .InboxFieldTrack => "شمارهٔ آهنگ"
+        .InboxFieldDisc => "شمارهٔ دیسک"
+        .InboxModeLabel => "هنگام تأیید"
+        .InboxModeCopy => "رونوشت"
+        .InboxModeMove => "انتقال"
+        .InboxSave => "ذخیرهٔ ویرایش‌ها"
+        .InboxApprove => "تأیید و بایگانی"
+        .InboxReject => "رد"
+        .InboxWorking => "در حال انجام..."
+        .InboxUnsaved => "تغییرات ذخیره‌نشده"
+        .InboxActionFailed => "انجام آن کار ممکن نشد."
+        .NoticeStaged => "پوشه برای بررسی در صف قرار گرفت."
+        .NoticeSaved => "اطلاعات ذخیره شد."
+        .NoticeApproved => "تأیید و در این مسیر بایگانی شد:"
+        .NoticeRejected => "رد شد. فایل مبدأ دست‌نخورده ماند."
+        .ErrSourceEmpty => "پوشه یا فایل صوتی مبدأ را وارد کنید."
+        .ErrSourceMissing => "پوشه یا فایل مبدأ پیدا نشد."
+        .ErrSourceUnreadable => "خواندن فایل مبدأ ممکن نشد."
+        .ErrTitleRequired => "پیش از بایگانی، عنوان لازم است."
+        .ErrDestMissing => "ابتدا پوشهٔ مقصد را انتخاب کنید."
+        .ErrDestExhausted => "نام آزاد برای مقصد پیدا نشد."
+        .ErrSourceChanged => "فایل مبدأ پس از افزودن به صف تغییر کرده است. آن را رد کنید و دوباره به صف بیفزایید."
+        .ErrCopyFailed => "کپی فایل به کتابخانه ممکن نشد."
+        .ErrNotFound => "آن مورد بررسی دیگر وجود ندارد."
+        .ErrNotPending => "آن مورد قبلاً بررسی شده است."
+        .ErrDuplicate => "این فایل تکراری است با"
+        .ErrUnavailable => "کاتالوگ محلی در دسترس نیست."
+        .ErrCatalog => "کاتالوگ خطایی گزارش کرد:"
+        .ErrIo => "خطای فایل:"
     }
 }
 
@@ -366,6 +558,22 @@ test "every key has text in both languages" {
         Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,
         Key.LibEmptyTitle, Key.LibEmptyNote, Key.LibLoading, Key.LibError,
         Key.LibPrev, Key.LibNext, Key.LibBack, Key.LibUnknown, Key.LibOf,
+        Key.InboxStageTitle, Key.InboxStageHint, Key.InboxSource, Key.InboxDest,
+        Key.InboxStage, Key.InboxStaging, Key.InboxPending, Key.InboxApproved, Key.InboxRejected,
+        Key.InboxFound, Key.InboxStagedCount, Key.InboxAlready, Key.InboxUnreadableCount,
+        Key.InboxReviewTitle, Key.InboxEmptyTitle, Key.InboxEmptyNote, Key.InboxLoading,
+        Key.InboxError, Key.InboxSelect, Key.InboxUntitled, Key.InboxConfHigh,
+        Key.InboxConfMedium, Key.InboxConfLow, Key.InboxDup, Key.InboxDupOf,
+        Key.InboxSourcePath, Key.InboxDestRoot, Key.InboxFieldTitle, Key.InboxFieldArtist,
+        Key.InboxFieldAlbumArtist, Key.InboxFieldAlbum, Key.InboxFieldGenre, Key.InboxFieldYear,
+        Key.InboxFieldLabel, Key.InboxFieldComposer, Key.InboxFieldTrack, Key.InboxFieldDisc,
+        Key.InboxModeLabel, Key.InboxModeCopy, Key.InboxModeMove, Key.InboxSave,
+        Key.InboxApprove, Key.InboxReject, Key.InboxWorking, Key.InboxUnsaved, Key.InboxActionFailed,
+        Key.NoticeStaged, Key.NoticeSaved, Key.NoticeApproved, Key.NoticeRejected,
+        Key.ErrSourceEmpty, Key.ErrSourceMissing, Key.ErrSourceUnreadable, Key.ErrTitleRequired,
+        Key.ErrDestMissing, Key.ErrDestExhausted, Key.ErrSourceChanged, Key.ErrCopyFailed,
+        Key.ErrNotFound, Key.ErrNotPending, Key.ErrDuplicate, Key.ErrUnavailable,
+        Key.ErrCatalog, Key.ErrIo,
     ] {
         assert !Lang.En.text(k).is_empty()
         assert !Lang.Fa.text(k).is_empty()

@@ -3,7 +3,6 @@
 namespace nava
 
 /// Messages that come from the window itself.
-@derive(Copy, Eq)
 pub enum Msg {
     Go(Page)
     SetLang(Lang)
@@ -14,6 +13,21 @@ pub enum Msg {
     BackToGroups
     BrowsePrev
     BrowseNext
+    /// Text typed into the Inbox's source-folder or destination field.
+    ImportSource(str)
+    ImportDest(str)
+    /// Stage the typed source folder into the review inbox.
+    StageImport
+    InboxPrev
+    InboxNext
+    /// Open one pending row in the review editor.
+    OpenImport(u64)
+    SetImportMode(ImportMode)
+    /// A draft metadata field changed.
+    ImportDraft(ImportField, str)
+    SaveImport
+    ApproveImport
+    RejectImport
     /// The loop's heartbeat; lets the window pick up news from other threads.
     Beat
     Quit
@@ -28,6 +42,17 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .BackToGroups => s.close_group()
         .BrowsePrev => s.step_browse(-1)
         .BrowseNext => s.step_browse(1)
+        .ImportSource(text) => s.set_import_source(text)
+        .ImportDest(text) => s.set_import_dest(text)
+        .StageImport => s.stage_import()
+        .InboxPrev => s.step_inbox(-1)
+        .InboxNext => s.step_inbox(1)
+        .OpenImport(id) => s.open_import(id)
+        .SetImportMode(mode) => s.set_import_mode(mode)
+        .ImportDraft(field, text) => s.edit_import_field(field, text)
+        .SaveImport => s.save_import()
+        .ApproveImport => s.approve_selected()
+        .RejectImport => s.reject_selected()
         .Beat => {}
         .Quit => cmds.quit()
     }

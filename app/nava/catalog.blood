@@ -1,4 +1,4 @@
-/// The library's store: SQLite through pure-Blood `bsqlite`, owned by the library thread.
+﻿/// The library's store: SQLite through pure-Blood `bsqlite`, owned by the library thread.
 ///
 /// Nothing outside the library thread opens the catalog. The window asks over a channel and
 /// receives pages; it never touches SQL. The schema starts with tracks and their full-text
@@ -6,7 +6,7 @@
 namespace nava
 
 /// The current catalog schema. Migrations are applied in order and recorded in `meta`.
-pub const SCHEMA_VERSION: u64 = 1
+pub const SCHEMA_VERSION: u64 = 2
 
 /// What a catalog check found: whether writes and FTS5 work on this machine.
 pub struct Probe {
@@ -18,7 +18,8 @@ pub struct Probe {
 }
 
 /// Version 1: tracks, a full-text index kept in step by triggers, and schema bookkeeping.
-const SCHEMA: str = r#"
+/// Kept as its own step so an existing v1 database migrates by adding only version 2's tables.
+const SCHEMA_V1: str = r#"
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -64,6 +65,51 @@ END;
 INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1');
 "#;
 
+/// Version 2: the review inbox. A staged file is a pending row; approving it files the file and
+/// adds the catalog track in one transaction; rejecting it keeps only the history count.
+const SCHEMA_V2: str = r#"
+CREATE TABLE IF NOT EXISTS imports (
+    id INTEGER PRIMARY KEY,
+    source_path TEXT NOT NULL,
+    dest_root TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    artist TEXT NOT NULL DEFAULT '',
+    album_artist TEXT NOT NULL DEFAULT '',
+    album TEXT NOT NULL DEFAULT '',
+    genre TEXT NOT NULL DEFAULT '',
+    year INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT '',
+    composer TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL DEFAULT '',
+    folder TEXT NOT NULL DEFAULT '',
+    track INTEGER NOT NULL DEFAULT 0,
+    disc INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    confidence INTEGER NOT NULL DEFAULT 0,
+    has_cover INTEGER NOT NULL DEFAULT 0,
+    content_hash BLOB NOT NULL DEFAULT x'',
+    status TEXT NOT NULL DEFAULT 'pending',
+    resolved_path TEXT NOT NULL DEFAULT '',
+    created_ms INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL DEFAULT 0,
+    resolved_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS imports_status_idx ON imports(status, id);
+CREATE INDEX IF NOT EXISTS imports_source_idx ON imports(source_path);
+CREATE INDEX IF NOT EXISTS imports_hash_idx ON imports(content_hash);
+"#;
+
+/// Applies every schema step in order and records the current version. Existing v1 catalogs
+/// gain the `imports` table and keep every track and FTS row.
+priv fn apply_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec(SCHEMA_V1)?
+    let _ = db.exec(SCHEMA_V2)?
+    let _ = db.exec_params(
+        "UPDATE meta SET value = ? WHERE key = 'schema_version' AND CAST(value AS INTEGER) < ?",
+        [bsqlite.OwnedVal.text("2"), .Int(2)],
+    )?
+}
+
 /// Runs the real engine against a throwaway database in `dir`: create the schema, insert a
 /// track, search it through FTS5, then remove every trace. This is the gate before anything
 /// in Nava depends on `bsqlite` on Windows.
@@ -86,7 +132,7 @@ priv fn remove_probe(path: str) needs { std.sys.Fs } {
 priv fn probe_file(path: str) -> Probe needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_writer(path, "")?
     defer bsqlite.Database.close(move db)
-    let _ = db.exec(SCHEMA)?
+    apply_schema(mut db)?
     let _ = db.exec_params(
         "INSERT INTO tracks(path, title, artist, album_artist, album, genre) VALUES(?, ?, ?, ?, ?, ?)",
         [bsqlite.OwnedVal.text("probe.flac"), bsqlite.OwnedVal.text("Nava"), bsqlite.OwnedVal.text("Nava"), bsqlite.OwnedVal.text("Nava"), bsqlite.OwnedVal.text("Probe"), bsqlite.OwnedVal.text("Test")],
@@ -153,7 +199,7 @@ pub struct Catalog {
 pub fn Catalog.open(dir: str) -> Catalog needs { std.sys.Fs } fails { bsqlite.Error } {
     std.sys.Fs.make_dir_all(dir) ?? {}
     let db = bsqlite.Database.open_writer("$dir/catalog.db", "")?
-    let done = try { let _ = db.exec(SCHEMA)?; true }
+    let done = try { apply_schema(mut db)?; true }
     if done is .Err(e) { bsqlite.Database.close(move db); fail e }
     Catalog { db: move db }
 }
@@ -161,7 +207,7 @@ pub fn Catalog.open(dir: str) -> Catalog needs { std.sys.Fs } fails { bsqlite.Er
 /// An ephemeral in-memory catalog with the same schema, for tests and throwaway work.
 pub fn Catalog.memory() -> Catalog needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_memory([], .Exclusive)?
-    let done = try { let _ = db.exec(SCHEMA)?; true }
+    let done = try { apply_schema(mut db)?; true }
     if done is .Err(e) { bsqlite.Database.close(move db); fail e }
     Catalog { db: move db }
 }
@@ -358,6 +404,382 @@ pub fn Catalog.add_scanned(mut c: Catalog, move tracks: Vec<TrackInput>) -> (u64
     (after - before, after)
 }
 
+/// One staged import as the catalog keeps it internally, including its content hash.
+priv struct StoredImport {
+    pub fields: ImportFields = ImportFields {}
+    pub status: str = ""
+    pub resolved_path: str = ""
+    pub hash: Vec<u8> = []
+}
+
+/// One page of pending imports plus the counts of resolved history.
+priv struct InboxSlice {
+    pub total: u64 = 0
+    pub approved: u64 = 0
+    pub rejected: u64 = 0
+    pub rows: Vec<ImportRow> = []
+}
+
+/// Stages an inspected file for review. A source path that is already pending is not added
+/// twice and keeps the user's edits; the answer is `(id, staged)`. The content hash is kept
+/// so approval can refuse a duplicate even if the file was edited into another folder since.
+pub fn Catalog.stage_import(mut c: Catalog, f: ImportFields, hash: [u8]) -> (u64, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let existing = c.db.query_params(
+        "SELECT id FROM imports WHERE source_path = ? AND status = 'pending' ORDER BY id LIMIT 1",
+        [bsqlite.OwnedVal.text(f.source_path)],
+    )?
+    for row in existing.rows {
+        if row.vals[0].as_i64() is .Some(n) {
+            return (if n > 0 { n.to_u64() } else { 0 }, false)
+        }
+    }
+    let _ = c.db.exec_params(
+        "INSERT INTO imports(source_path, dest_root, title, artist, album_artist, album, genre, year, label, composer, format, folder, track, disc, duration_ms, confidence, has_cover, content_hash, status, created_ms, updated_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', CAST(strftime('%s','now') AS INTEGER) * 1000, CAST(strftime('%s','now') AS INTEGER) * 1000)",
+        [
+            bsqlite.OwnedVal.text(f.source_path), bsqlite.OwnedVal.text(f.dest_root),
+            bsqlite.OwnedVal.text(f.title), bsqlite.OwnedVal.text(f.artist),
+            bsqlite.OwnedVal.text(f.album_artist), bsqlite.OwnedVal.text(f.album),
+            bsqlite.OwnedVal.text(f.genre), .Int(f.year.to_i64()),
+            bsqlite.OwnedVal.text(f.label), bsqlite.OwnedVal.text(f.composer),
+            bsqlite.OwnedVal.text(f.format), bsqlite.OwnedVal.text(f.folder),
+            .Int(f.track.to_i64()), .Int(f.disc.to_i64()), .Int(f.duration_ms.to_i64()),
+            .Int(f.confidence.to_i64()), bsqlite.OwnedVal.bool(f.has_cover),
+            bsqlite.OwnedVal.blob(hash),
+        ],
+    )?
+    let id = c.db.last_insert_rowid()
+    (if id > 0 { id.to_u64() } else { 0 }, true)
+}
+
+/// Loads one import row whatever its status.
+priv fn load_import(mut c: Catalog, id: u64) -> Option<StoredImport> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = c.db.query_params(
+        "SELECT source_path, dest_root, title, artist, album_artist, album, genre, year, label, composer, format, folder, track, disc, duration_ms, confidence, has_cover, status, resolved_path, content_hash FROM imports WHERE id = ?",
+        [.Int(id.to_i64())],
+    )?
+    let found: Option<StoredImport> = .None
+    for row in rows.rows {
+        if found.is_some() { continue }
+        let source_path = match row.vals[0].as_str() { .Some(v) => v.clone(), .None => "" }
+        let dest_root = match row.vals[1].as_str() { .Some(v) => v.clone(), .None => "" }
+        let title = match row.vals[2].as_str() { .Some(v) => v.clone(), .None => "" }
+        let artist = match row.vals[3].as_str() { .Some(v) => v.clone(), .None => "" }
+        let album_artist = match row.vals[4].as_str() { .Some(v) => v.clone(), .None => "" }
+        let album = match row.vals[5].as_str() { .Some(v) => v.clone(), .None => "" }
+        let genre = match row.vals[6].as_str() { .Some(v) => v.clone(), .None => "" }
+        let year = match row.vals[7].as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => 0 }
+        let label = match row.vals[8].as_str() { .Some(v) => v.clone(), .None => "" }
+        let composer = match row.vals[9].as_str() { .Some(v) => v.clone(), .None => "" }
+        let format = match row.vals[10].as_str() { .Some(v) => v.clone(), .None => "" }
+        let folder = match row.vals[11].as_str() { .Some(v) => v.clone(), .None => "" }
+        let track = match row.vals[12].as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => 0 }
+        let disc = match row.vals[13].as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => 0 }
+        let duration_ms = match row.vals[14].as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => 0 }
+        let confidence = match row.vals[15].as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => 0 }
+        let has_cover = match row.vals[16].as_i64() { .Some(n) => n != 0, .None => false }
+        let status = match row.vals[17].as_str() { .Some(v) => v.clone(), .None => "" }
+        let resolved_path = match row.vals[18].as_str() { .Some(v) => v.clone(), .None => "" }
+        let hash: Vec<u8> = []
+        if row.vals[19].as_blob() is .Some(b) { hash.push_bytes(b) }
+        found = .Some(StoredImport {
+            fields: ImportFields {
+                source_path, dest_root, title, artist, album_artist, album, genre, year,
+                label, composer, format, folder, track, disc, duration_ms, confidence, has_cover,
+            },
+            status, resolved_path, hash,
+        })
+    }
+    found
+}
+
+/// The catalog path or older pending source that already carries the same content. A file is a
+/// duplicate of an earlier pending file until one of them is resolved; approving the earliest
+/// pending row is allowed, while its later twins stay flagged.
+priv fn duplicate_of(mut c: Catalog, id: u64, hash: [u8]) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    if hash.len() == 0 { return "" }
+    let tracks = c.db.query_params(
+        "SELECT path FROM tracks WHERE content_hash = ? ORDER BY id LIMIT 1",
+        [bsqlite.OwnedVal.blob(hash)],
+    )?
+    for row in tracks.rows {
+        if row.vals[0].as_str() is .Some(v) { return v.clone() }
+    }
+    let pending = c.db.query_params(
+        "SELECT source_path FROM imports WHERE content_hash = ? AND status = 'pending' AND id < ? ORDER BY id LIMIT 1",
+        [bsqlite.OwnedVal.blob(hash), .Int(id.to_i64())],
+    )?
+    for row in pending.rows {
+        if row.vals[0].as_str() is .Some(v) { return v.clone() }
+    }
+    ""
+}
+
+/// One page of the review inbox, newest pending rows first, plus resolved history counts.
+fn inbox_slice(mut c: Catalog, offset: u64, limit: u64) -> InboxSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    let total = found_count(c.db.query("SELECT count(*) FROM imports WHERE status = 'pending'")?)
+    let approved = found_count(c.db.query("SELECT count(*) FROM imports WHERE status = 'approved'")?)
+    let rejected = found_count(c.db.query("SELECT count(*) FROM imports WHERE status = 'rejected'")?)
+    let ids = c.db.query_params(
+        "SELECT id FROM imports WHERE status = 'pending' ORDER BY id DESC LIMIT ? OFFSET ?",
+        [.Int(limit.to_i64()), .Int(offset.to_i64())],
+    )?
+    let out: Vec<ImportRow> = []
+    for idrow in ids.rows {
+        let id = match idrow.vals[0].as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => continue }
+        let loaded = load_import(mut c, id)?
+        if loaded is .Some(stored) {
+            let dup = duplicate_of(mut c, id, stored.hash)?
+            out.push(ImportRow {
+                id,
+                fields: stored.fields,
+                status: stored.status,
+                duplicate_of: dup,
+                resolved_path: stored.resolved_path,
+            })
+        }
+    }
+    InboxSlice { total, approved, rejected, rows: out }
+}
+
+/// Answers one inbox page request. Failures are reported on the page instead of failing the
+/// library thread.
+pub fn Catalog.inbox(mut c: Catalog, req: InboxRequest) -> InboxPage needs { std.sys.Fs } {
+    let limit = if req.limit == 0 || req.limit > 100 { 10 } else { req.limit }
+    let out = InboxPage { req: req.req, offset: req.offset }
+    let got = try { inbox_slice(mut c, req.offset, limit)? } catch { e => {
+        out.error = "catalog: ${e}"
+        return out
+    } }
+    out.total = got.total
+    out.approved = got.approved
+    out.rejected = got.rejected
+    out.rows = got.rows
+    out
+}
+
+/// Loads one import row with its duplicate marker, whatever its status. Used by tools and tests
+/// that need the staged fields before asking for an action.
+pub fn Catalog.import_row(mut c: Catalog, id: u64) -> Option<ImportRow> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let loaded = load_import(mut c, id)?
+    if loaded is .Some(stored) {
+        let dup = if stored.status == "pending" { duplicate_of(mut c, id, stored.hash)? } else { "" }
+        .Some(ImportRow {
+            id,
+            fields: stored.fields,
+            status: stored.status,
+            duplicate_of: dup,
+            resolved_path: stored.resolved_path,
+        })
+    } else {
+        .None
+    }
+}
+
+/// Copies the user's editable metadata onto the technical fields the catalog owns. Source path,
+/// destination root, format, folder, duration and confidence always stay as staged.
+priv fn merge_edits(base: ImportFields, edits: ImportFields) -> ImportFields {
+    ImportFields {
+        source_path: base.source_path.clone(),
+        dest_root: base.dest_root.clone(),
+        title: edits.title.trim().clone(),
+        artist: edits.artist.trim().clone(),
+        album_artist: edits.album_artist.trim().clone(),
+        album: edits.album.trim().clone(),
+        genre: edits.genre.trim().clone(),
+        year: edits.year,
+        label: edits.label.trim().clone(),
+        composer: edits.composer.trim().clone(),
+        format: base.format.clone(),
+        folder: base.folder.clone(),
+        track: edits.track,
+        disc: edits.disc,
+        duration_ms: base.duration_ms,
+        confidence: base.confidence,
+        has_cover: base.has_cover,
+    }
+}
+
+/// Saves reviewed metadata on a pending import. Empty title is allowed to be saved; approval is
+/// what refuses an unfiled track without a title.
+pub fn Catalog.edit_import(mut c: Catalog, req: EditImportRequest) -> ImportAction needs { std.sys.Fs } {
+    let action = ImportAction { id: req.id }
+    let loaded = try { load_import(mut c, req.id)? } catch { e => {
+        action.error = "catalog: ${e}"
+        return action
+    } }
+    let .Some(old) = loaded else { action.error = "not-found".clone(); return action }
+    if old.status != "pending" { action.error = "not-pending".clone(); return action }
+    let merged = merge_edits(old.fields, req.fields)
+    let saved = try {
+        let _ = c.db.exec_params(
+            "UPDATE imports SET title = ?, artist = ?, album_artist = ?, album = ?, genre = ?, year = ?, label = ?, composer = ?, track = ?, disc = ?, updated_ms = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE id = ? AND status = 'pending'",
+            [
+                bsqlite.OwnedVal.text(merged.title), bsqlite.OwnedVal.text(merged.artist),
+                bsqlite.OwnedVal.text(merged.album_artist), bsqlite.OwnedVal.text(merged.album),
+                bsqlite.OwnedVal.text(merged.genre), .Int(merged.year.to_i64()),
+                bsqlite.OwnedVal.text(merged.label), bsqlite.OwnedVal.text(merged.composer),
+                .Int(merged.track.to_i64()), .Int(merged.disc.to_i64()),
+                .Int(req.id.to_i64()),
+            ],
+        )?
+        true
+    } catch { e => {
+        action.error = "catalog: ${e}"
+        false
+    } }
+    if saved { action.ok = true }
+    action
+}
+
+/// Rejects a pending import. The source file is never touched.
+pub fn Catalog.reject_import(mut c: Catalog, req: RejectRequest) -> ImportAction needs { std.sys.Fs } {
+    let action = ImportAction { id: req.id }
+    let loaded = try { load_import(mut c, req.id)? } catch { e => {
+        action.error = "catalog: ${e}"
+        return action
+    } }
+    let .Some(old) = loaded else { action.error = "not-found".clone(); return action }
+    if old.status != "pending" { action.error = "not-pending".clone(); return action }
+    let saved = try {
+        let _ = c.db.exec_params(
+            "UPDATE imports SET status = 'rejected', updated_ms = CAST(strftime('%s','now') AS INTEGER) * 1000, resolved_ms = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE id = ? AND status = 'pending'",
+            [.Int(req.id.to_i64())],
+        )?
+        true
+    } catch { e => {
+        action.error = "catalog: ${e}"
+        false
+    } }
+    if saved { action.ok = true }
+    action
+}
+
+priv fn catalog_has_path(mut c: Catalog, path: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = c.db.query_params(
+        "SELECT count(*) FROM tracks WHERE path = ?",
+        [bsqlite.OwnedVal.text(path)],
+    )?
+    found_count(rows) > 0
+}
+
+/// Approves a pending import: rechecks the source, refuses duplicates, picks a collision-free
+/// destination, copies the file, adds the catalog track and marks the import approved in one
+/// transaction, and only then removes the source for `Move`. A failed catalog write removes
+/// the copied target so nothing is left half-filed.
+pub fn Catalog.approve_import(mut c: Catalog, req: ApproveRequest) -> ImportAction needs { std.sys.Fs } {
+    let action = ImportAction { id: req.id }
+    let loaded = try { load_import(mut c, req.id)? } catch { e => {
+        action.error = "catalog: ${e}"
+        return action
+    } }
+    let .Some(old) = loaded else { action.error = "not-found".clone(); return action }
+    if old.status != "pending" { action.error = "not-pending".clone(); return action }
+    let fields = merge_edits(old.fields, req.fields)
+    if fields.title.trim().is_empty() { action.error = "title".clone(); return action }
+    if fields.dest_root.trim().is_empty() { action.error = "dest".clone(); return action }
+    if fields.source_path.trim().is_empty() { action.error = "source-missing".clone(); return action }
+    let source = fields.source_path.clone()
+    if !(std.sys.Fs.exists(source.clone()) ?? false) {
+        action.error = "source-missing".clone()
+        return action
+    }
+    let hashed = hash_file(source.clone())
+    if hashed is .None { action.error = "io:source-unreadable".clone(); return action }
+    let .Some(new_hash) = hashed else { action.error = "io:source-unreadable".clone(); return action }
+    if old.hash.len() > 0 && new_hash != old.hash {
+        action.error = "source-changed".clone()
+        return action
+    }
+    let dup = try { duplicate_of(mut c, req.id, new_hash)? } catch { e => {
+        action.error = "catalog: ${e}"
+        return action
+    } }
+    if !dup.is_empty() {
+        action.error = "duplicate:${dup}"
+        return action
+    }
+
+    // Pick a destination no file or catalog row already occupies; collisions get ` (n)`.
+    let dest = ""
+    let n: u64 = 1
+    while n < 10000 {
+        let candidate = destination_path(fields.dest_root.clone(), source.clone(), copy_fields(fields), n)
+        let exists = std.sys.Fs.exists(candidate.clone()) ?? true
+        let taken = try { catalog_has_path(mut c, candidate.clone())? } catch { e => {
+            action.error = "catalog: ${e}"
+            return action
+        } }
+        if !exists && !taken {
+            dest = candidate
+            break
+        }
+        n += 1
+    }
+    if dest.is_empty() { action.error = "dest-exhausted".clone(); return action }
+
+    let parent = std.path.parent(dest.clone()) ?? fields.dest_root.clone()
+    std.sys.Fs.make_dir_all(parent.clone()) ?? {}
+    let copy_ok = try {
+        let _ = std.sys.Fs.copy_file_with(source.clone(), dest.clone(), std.sys.CopyOptions {})?
+        true
+    } catch { _ => false }
+    if !copy_ok {
+        action.error = "io:copy-failed".clone()
+        return action
+    }
+
+    // Record the filed track and retire the pending row atomically. Any failure rolls the
+    // database back and removes the copied target.
+    let db_error = ""
+    let wrote = try {
+        let _ = c.db.exec("BEGIN IMMEDIATE")?
+        let _ = c.db.exec_params(
+            "INSERT INTO tracks(path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms, added_ms, content_hash) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000, ?)",
+            [
+                bsqlite.OwnedVal.text(dest.clone()), bsqlite.OwnedVal.text(fields.title),
+                bsqlite.OwnedVal.text(fields.artist), bsqlite.OwnedVal.text(fields.album_artist),
+                bsqlite.OwnedVal.text(fields.album), bsqlite.OwnedVal.text(fields.genre),
+                .Int(fields.year.to_i64()), bsqlite.OwnedVal.text(fields.label),
+                bsqlite.OwnedVal.text(fields.composer), bsqlite.OwnedVal.text(fields.format),
+                bsqlite.OwnedVal.text(parent.clone()), .Int(fields.duration_ms.to_i64()),
+                bsqlite.OwnedVal.blob(new_hash),
+            ],
+        )?
+        let _ = c.db.exec_params(
+            "UPDATE imports SET title = ?, artist = ?, album_artist = ?, album = ?, genre = ?, year = ?, label = ?, composer = ?, track = ?, disc = ?, status = 'approved', resolved_path = ?, content_hash = ?, updated_ms = CAST(strftime('%s','now') AS INTEGER) * 1000, resolved_ms = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE id = ? AND status = 'pending'",
+            [
+                bsqlite.OwnedVal.text(fields.title), bsqlite.OwnedVal.text(fields.artist),
+                bsqlite.OwnedVal.text(fields.album_artist), bsqlite.OwnedVal.text(fields.album),
+                bsqlite.OwnedVal.text(fields.genre), .Int(fields.year.to_i64()),
+                bsqlite.OwnedVal.text(fields.label), bsqlite.OwnedVal.text(fields.composer),
+                .Int(fields.track.to_i64()), .Int(fields.disc.to_i64()),
+                bsqlite.OwnedVal.text(dest.clone()), bsqlite.OwnedVal.blob(new_hash),
+                .Int(req.id.to_i64()),
+            ],
+        )?
+        let _ = c.db.exec("COMMIT")?
+        true
+    } catch { e => {
+        db_error = "catalog: ${e}"
+        let _ = try { let _ = c.db.exec("ROLLBACK")?; true } catch { _ => false }
+        false
+    } }
+    if !wrote {
+        let _ = try { std.sys.Fs.remove(dest.clone())?; true } catch { _ => false }
+        action.error = db_error.clone()
+        return action
+    }
+
+    // A move removes the source only after the destination is filed and recorded. If the source
+    // cannot be removed it stays where it was; nothing in the catalog points at it any more.
+    if req.mode == .Move {
+        let _ = try { std.sys.Fs.remove(source.clone())?; true } catch { _ => false }
+    }
+    action.ok = true
+    action.path = dest
+    action
+}
+
 /// Full-text search over the catalog. Returns matching track ids, best matches first.
 pub fn Catalog.search(mut c: Catalog, text: str, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = c.db.query_params(
@@ -378,7 +800,7 @@ test "catalog writes, searches through FTS5 triggers, updates and deletes" {
         let db = bsqlite.Database.open_memory([], .Exclusive)?
         let c = Catalog { db: move db }
         defer Catalog.close(move c)
-        let _ = c.db.exec(SCHEMA)?
+        apply_schema(mut c.db)?
         let _ = c.db.exec("BEGIN")?
         c.add_track("Nava", "Parisa", "Start", "/music/start.mp3")?
         c.add_track("Barf", "Kourosh", "Winter", "/music/barf.flac")?
@@ -400,7 +822,7 @@ test "catalog browses groups and tracks with filters, counts and paging" {
         let db = bsqlite.Database.open_memory([], .Exclusive)?
         let c = Catalog { db: move db }
         defer Catalog.close(move c)
-        let _ = c.db.exec(SCHEMA)?
+        apply_schema(mut c.db)?
         let _ = c.db.exec("BEGIN")?
         c.put_track(TrackInput { path: "/m/a.flac", title: "Barf", artist: "Kourosh", album_artist: "Kourosh", album: "Winter", genre: "Pop", year: 2020, label: "Nava", composer: "Yade", format: "flac", folder: "/m", duration_ms: 245_000 })?
         c.put_track(TrackInput { path: "/m/b.flac", title: "Nava", artist: "Parisa", album_artist: "Parisa", album: "Start", genre: "Pop", year: 2024, label: "Nava", composer: "Parisa", format: "flac", folder: "/m", duration_ms: 180_000 })?
@@ -506,5 +928,281 @@ test "catalog gate works against the real disk and FTS5" {
         c.add_track("Nava", "Parisa", "Start", "/music/start.mp3")?
         assert c.track_count()? == 1
         assert c.search("nava", 10)? == [1u64]
+    }
+}
+
+test "import review stages, edits, rejects and flags duplicates" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_memory([], .Exclusive)?
+        let c = Catalog { db: move db }
+        defer Catalog.close(move c)
+        apply_schema(mut c.db)?
+        let base = ImportFields {
+            source_path: "/in/a.flac".clone(),
+            dest_root: "/lib".clone(),
+            title: "Barf".clone(),
+            artist: "Kourosh".clone(),
+            album_artist: "Kourosh".clone(),
+            album: "Winter".clone(),
+            genre: "Pop".clone(),
+            year: 2020,
+            label: "Nava".clone(),
+            composer: "Yade".clone(),
+            format: "flac".clone(),
+            folder: "/in".clone(),
+            track: 3,
+            disc: 1,
+            duration_ms: 1_000,
+            confidence: 80,
+            has_cover: true,
+        }
+        let h = hash_bytes(std.bytes.of_str("same bytes"))
+        let (id, added) = c.stage_import(copy_fields(base), h.clone())?
+        assert id > 0 && added
+        let (again, added_again) = c.stage_import(copy_fields(base), h.clone())?
+        assert again == id && !added_again
+
+        let second = ImportFields {
+            source_path: "/in/b.flac".clone(),
+            dest_root: "/lib".clone(),
+            title: "Barf Copy".clone(),
+            artist: "Kourosh".clone(),
+            album_artist: "Kourosh".clone(),
+            album: "Winter".clone(),
+            format: "flac".clone(),
+            folder: "/in".clone(),
+            confidence: 50,
+        }
+        let (id2, added2) = c.stage_import(copy_fields(second), h.clone())?
+        assert id2 > id && added2
+
+        let page = c.inbox(InboxRequest { req: 7, offset: 0, limit: 10 })
+        assert page.req == 7 && page.error.is_empty()
+        assert page.total == 2 && page.approved == 0 && page.rejected == 0
+        assert page.rows.len() == 2 && page.rows[0].id == id2 && page.rows[1].id == id
+        assert page.rows[0].duplicate_of == "/in/a.flac" && page.rows[1].duplicate_of.is_empty()
+        assert page.rows[1].fields.title == "Barf" && page.rows[1].fields.has_cover
+
+        let edits = ImportFields {
+            title: "  Barf II  ".clone(),
+            artist: "Kourosh Yade".clone(),
+            album_artist: "Kourosh".clone(),
+            album: "Winter".clone(),
+            genre: "Rock".clone(),
+            year: 2021,
+            label: "Nava".clone(),
+            composer: "Yade".clone(),
+            track: 4,
+            disc: 1,
+        }
+        let saved = c.edit_import(EditImportRequest { id, fields: edits })
+        assert saved.ok && saved.error.is_empty()
+        let row = c.import_row(id)?
+        let .Some(row) = row else { assert false; return }
+        assert row.fields.title == "Barf II" && row.fields.artist == "Kourosh Yade"
+        assert row.fields.genre == "Rock" && row.fields.year == 2021 && row.fields.track == 4
+        // Technical fields stay as staged.
+        assert row.fields.source_path == "/in/a.flac" && row.fields.dest_root == "/lib"
+        assert row.fields.format == "flac" && row.fields.folder == "/in"
+        assert row.fields.duration_ms == 1_000 && row.fields.confidence == 80 && row.fields.has_cover
+
+        let missing = c.edit_import(EditImportRequest { id: 99_999, fields: ImportFields {} })
+        assert !missing.ok && missing.error == "not-found"
+        let rejected = c.reject_import(RejectRequest { id: id2 })
+        assert rejected.ok && rejected.error.is_empty()
+        let after = c.inbox(InboxRequest { req: 8, offset: 0, limit: 10 })
+        assert after.total == 1 && after.rejected == 1 && after.approved == 0
+        assert after.rows.len() == 1 && after.rows[0].id == id && after.rows[0].duplicate_of.is_empty()
+        let revisit = c.edit_import(EditImportRequest { id: id2, fields: ImportFields {} })
+        assert !revisit.ok && revisit.error == "not-pending"
+        let reject_again = c.reject_import(RejectRequest { id: id2 })
+        assert !reject_again.ok && reject_again.error == "not-pending"
+        let reject_missing = c.reject_import(RejectRequest { id: 99_999 })
+        assert !reject_missing.ok && reject_missing.error == "not-found"
+        let approve_missing = c.approve_import(ApproveRequest { id: 99_999 })
+        assert !approve_missing.ok && approve_missing.error == "not-found"
+        let inbox_page = c.inbox(InboxRequest { req: 9, offset: 0, limit: 0 })
+        assert inbox_page.rows.len() == 1
+    }
+}
+
+test "approving an import copies, moves, rejects broken sources and avoids collisions" {
+    provide { std.sys.MemFs } {
+        let _ = std.sys.Fs.make_dir_all("/in")?
+        let _ = std.sys.Fs.make_dir_all("/lib/Kourosh/Winter")?
+        let _ = std.sys.Fs.write("/in/a.flac", std.bytes.of_str("audio one"))?
+        let _ = std.sys.Fs.write("/lib/Kourosh/Winter/03 - Barf.flac", std.bytes.of_str("occupied"))?
+
+        let db = bsqlite.Database.open_memory([], .Exclusive)?
+        let c = Catalog { db: move db }
+        defer Catalog.close(move c)
+        apply_schema(mut c.db)?
+
+        let hash_a = hash_file("/in/a.flac") ?? []
+        assert hash_a.len() == 32
+        let first = ImportFields {
+            source_path: "/in/a.flac".clone(),
+            dest_root: "/lib".clone(),
+            title: "Barf".clone(),
+            artist: "Kourosh".clone(),
+            album_artist: "Kourosh".clone(),
+            album: "Winter".clone(),
+            format: "flac".clone(),
+            folder: "/in".clone(),
+            track: 3,
+            duration_ms: 2_000,
+            confidence: 85,
+        }
+        let (id, _) = c.stage_import(copy_fields(first), hash_a.clone())?
+        let .Some(row) = c.import_row(id)? else { assert false; return }
+        let approved = c.approve_import(ApproveRequest { id, mode: .Copy, fields: copy_fields(row.fields) })
+        assert approved.ok && approved.error.is_empty()
+        assert approved.path == "/lib/Kourosh/Winter/03 - Barf (2).flac"
+        assert (std.sys.Fs.exists("/in/a.flac") ?? false)
+        assert (std.sys.Fs.exists("/lib/Kourosh/Winter/03 - Barf.flac") ?? false)
+        assert (std.sys.Fs.exists(approved.path.clone()) ?? false)
+        assert std.sys.Fs.read(approved.path.clone())? == std.bytes.of_str("audio one")
+        assert std.sys.Fs.read("/lib/Kourosh/Winter/03 - Barf.flac")? == std.bytes.of_str("occupied")
+        assert c.track_count()? == 1
+        assert c.search("barf", 10)? == [1u64]
+        let tracks = c.tracks(.Tracks, "", "", 0, 10)?
+        assert tracks.rows[0].title == "Barf" && tracks.rows[0].path == approved.path
+        assert tracks.rows[0].artist == "Kourosh" && tracks.rows[0].album == "Winter"
+        assert tracks.rows[0].format == "flac" && tracks.rows[0].duration_ms == 2_000
+        let resolved = c.import_row(id)?
+        let .Some(resolved) = resolved else { assert false; return }
+        assert resolved.status == "approved" && resolved.resolved_path == approved.path
+        assert resolved.duplicate_of.is_empty()
+        let done = c.inbox(InboxRequest { req: 1, offset: 0, limit: 10 })
+        assert done.total == 0 && done.approved == 1 && done.rejected == 0
+        let twice = c.approve_import(ApproveRequest { id, mode: .Copy, fields: copy_fields(first) })
+        assert !twice.ok && twice.error == "not-pending"
+
+        // A later staged copy of the same bytes points at the filed track and is refused.
+        let _ = std.sys.Fs.write("/in/dup.flac", std.bytes.of_str("audio one"))?
+        let (dup_id, _) = c.stage_import(ImportFields {
+            source_path: "/in/dup.flac".clone(),
+            dest_root: "/lib".clone(),
+            title: "Barf Again".clone(),
+            artist: "Kourosh".clone(),
+            album: "Winter".clone(),
+            format: "flac".clone(),
+        }, hash_a.clone())?
+        let .Some(dup_row) = c.import_row(dup_id)? else { assert false; return }
+        assert dup_row.duplicate_of == approved.path
+        let refused = c.approve_import(ApproveRequest { id: dup_id, mode: .Copy, fields: copy_fields(dup_row.fields) })
+        assert !refused.ok && refused.error == "duplicate:${approved.path}"
+
+        // Move removes the source only after filing.
+        let _ = std.sys.Fs.write("/in/b.mp3", std.bytes.of_str("audio two"))?
+        let hash_b = hash_file("/in/b.mp3") ?? []
+        let (move_id, _) = c.stage_import(ImportFields {
+            source_path: "/in/b.mp3".clone(),
+            dest_root: "/lib".clone(),
+            title: "Dawn".clone(),
+            artist: "Parisa".clone(),
+            format: "mp3".clone(),
+        }, hash_b)?
+        let .Some(move_row) = c.import_row(move_id)? else { assert false; return }
+        let moved = c.approve_import(ApproveRequest { id: move_id, mode: .Move, fields: copy_fields(move_row.fields) })
+        assert moved.ok && moved.path == "/lib/Parisa/Dawn.mp3"
+        assert !(std.sys.Fs.exists("/in/b.mp3") ?? true)
+        assert (std.sys.Fs.exists(moved.path.clone()) ?? false)
+        assert std.sys.Fs.read(moved.path.clone())? == std.bytes.of_str("audio two")
+        assert c.track_count()? == 2
+
+        // Broken or incomplete candidates fail with stable codes and leave no target behind.
+        let _ = std.sys.Fs.write("/in/c.flac", std.bytes.of_str("first"))?
+        let hash_c = hash_file("/in/c.flac") ?? []
+        let (changed_id, _) = c.stage_import(ImportFields {
+            source_path: "/in/c.flac".clone(),
+            dest_root: "/lib".clone(),
+            title: "Changed".clone(),
+            format: "flac".clone(),
+        }, hash_c)?
+        let _ = std.sys.Fs.write("/in/c.flac", std.bytes.of_str("changed"))?
+        let .Some(changed_row) = c.import_row(changed_id)? else { assert false; return }
+        let changed = c.approve_import(ApproveRequest { id: changed_id, mode: .Copy, fields: copy_fields(changed_row.fields) })
+        assert !changed.ok && changed.error == "source-changed"
+        assert !(std.sys.Fs.exists("/lib/Changed.flac") ?? false)
+        assert c.track_count()? == 2
+
+        let _ = std.sys.Fs.write("/in/d.flac", std.bytes.of_str("gone soon"))?
+        let hash_d = hash_file("/in/d.flac") ?? []
+        let (gone_id, _) = c.stage_import(ImportFields {
+            source_path: "/in/d.flac".clone(),
+            dest_root: "/lib".clone(),
+            title: "Gone".clone(),
+            format: "flac".clone(),
+        }, hash_d)?
+        let _ = std.sys.Fs.remove("/in/d.flac")?
+        let .Some(gone_row) = c.import_row(gone_id)? else { assert false; return }
+        let gone = c.approve_import(ApproveRequest { id: gone_id, mode: .Copy, fields: copy_fields(gone_row.fields) })
+        assert !gone.ok && gone.error == "source-missing"
+
+        let _ = std.sys.Fs.write("/in/e.flac", std.bytes.of_str("no title"))?
+        let hash_e = hash_file("/in/e.flac") ?? []
+        let (untitled_id, _) = c.stage_import(ImportFields {
+            source_path: "/in/e.flac".clone(),
+            dest_root: "/lib".clone(),
+            format: "flac".clone(),
+        }, hash_e)?
+        let .Some(untitled_row) = c.import_row(untitled_id)? else { assert false; return }
+        let untitled = c.approve_import(ApproveRequest { id: untitled_id, mode: .Copy, fields: copy_fields(untitled_row.fields) })
+        assert !untitled.ok && untitled.error == "title"
+
+        let _ = std.sys.Fs.write("/in/f.flac", std.bytes.of_str("no dest"))?
+        let hash_f = hash_file("/in/f.flac") ?? []
+        let (no_dest_id, _) = c.stage_import(ImportFields {
+            source_path: "/in/f.flac".clone(),
+            dest_root: "".clone(),
+            title: "No Dest".clone(),
+            format: "flac".clone(),
+        }, hash_f)?
+        let .Some(no_dest_row) = c.import_row(no_dest_id)? else { assert false; return }
+        let no_dest = c.approve_import(ApproveRequest { id: no_dest_id, mode: .Copy, fields: copy_fields(no_dest_row.fields) })
+        assert !no_dest.ok && no_dest.error == "dest"
+        assert c.track_count()? == 2
+    }
+}
+
+test "a version 1 catalog migrates to version 2 and keeps its tracks and search" {
+    provide { std.sys.Host } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-catalog-migrate-test"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        std.sys.Fs.make_dir_all(dir.clone())?
+        {
+            let db = bsqlite.Database.open_writer("$dir/catalog.db", "")?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec(SCHEMA_V1)?
+            let _ = db.exec_params(
+                "INSERT INTO tracks(path, title, artist, album_artist, album) VALUES(?, ?, ?, ?, ?)",
+                [bsqlite.OwnedVal.text("/old/legacy.flac"), bsqlite.OwnedVal.text("Legacy"), bsqlite.OwnedVal.text("Old Artist"), bsqlite.OwnedVal.text("Old Artist"), bsqlite.OwnedVal.text("Old Album")],
+            )?
+        }
+        {
+            let c = Catalog.open(dir.clone())?
+            defer Catalog.close(move c)
+            assert c.track_count()? == 1
+            assert c.search("legacy", 10)? == [1u64]
+            let page = c.inbox(InboxRequest { req: 1, offset: 0, limit: 10 })
+            assert page.error.is_empty() && page.total == 0 && page.rows.is_empty()
+            let missing = c.import_row(1)?
+            assert missing is .None
+        }
+        {
+            let db = bsqlite.Database.open_writer("$dir/catalog.db", "")?
+            defer bsqlite.Database.close(move db)
+            let rows = db.query("SELECT value FROM meta WHERE key = 'schema_version'")?
+            let version = rows.cell(0, 0)
+            if version is .Some(v) {
+                let got = v.as_str() ?? ""
+                assert got == "2"
+            } else {
+                assert false
+            }
+        }
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
     }
 }
