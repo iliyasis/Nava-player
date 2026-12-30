@@ -55,8 +55,8 @@ pub enum Key {
     ThenTag
     NextEditsTitle
     NextEditsBody
-    NextSearchTitle
-    NextSearchBody
+    NextPlayTitle
+    NextPlayBody
     OfflineFirst
     NoTelemetry
     FootNote
@@ -82,6 +82,15 @@ pub enum Key {
     LibBack
     LibUnknown
     LibOf
+    SearchLabel
+    SearchPlaceholder
+    SearchClear
+    SearchHint
+    SearchResultsTitle
+    SearchLoading
+    SearchEmptyTitle
+    SearchEmptyNote
+    SearchError
     InboxStageTitle
     InboxStageHint
     InboxSource
@@ -306,8 +315,8 @@ fn en(k: Key) -> str {
         .ThenTag => "THEN"
         .NextEditsTitle => "Playlists and edits"
         .NextEditsBody => "Hand-built playlists, edits that show at once, and undo and redo."
-        .NextSearchTitle => "Local search"
-        .NextSearchBody => "Find tracks, albums and artists across the local catalog, without a network."
+        .NextPlayTitle => "Local playback"
+        .NextPlayBody => "Play tracks from the catalog offline, with a queue, seek, volume and no network."
         .OfflineFirst => "Offline first"
         .NoTelemetry => "No telemetry"
         .FootNote => "Catalog is checked when Nava starts; it never blocks the window."
@@ -333,6 +342,15 @@ fn en(k: Key) -> str {
         .LibBack => "Back"
         .LibUnknown => "Unknown"
         .LibOf => "of"
+        .SearchLabel => "Search the library"
+        .SearchPlaceholder => "Titles, artists, albums, genres..."
+        .SearchClear => "Clear"
+        .SearchHint => "Searches titles, artists, album artists, albums, genres, labels and composers. Narrow with title:, artist:, album_artist:, album:, genre:, label: or composer:."
+        .SearchResultsTitle => "Search results"
+        .SearchLoading => "Searching the catalog..."
+        .SearchEmptyTitle => "No tracks match this search"
+        .SearchEmptyNote => "Try fewer words, another spelling, or a field prefix such as artist:, album:, genre:, label: or composer:."
+        .SearchError => "The search could not be completed."
         .InboxStageTitle => "Stage music for review"
         .InboxStageHint => "Type a folder or one audio file path, choose where approved files go, then stage it. Nothing is filed until you review and approve it."
         .InboxSource => "Source folder or audio file"
@@ -441,8 +459,8 @@ fn fa(k: Key) -> str {
         .ThenTag => "سپس"
         .NextEditsTitle => "پلی‌لیست‌ها و ویرایش‌ها"
         .NextEditsBody => "پلی‌لیست‌های دست‌ساز، ویرایش‌های فوری و بازگشت و ازنو."
-        .NextSearchTitle => "جست‌وجوی محلی"
-        .NextSearchBody => "آهنگ‌ها، آلبوم‌ها و هنرمندان را بدون شبکه در کاتالوگ محلی پیدا کنید."
+        .NextPlayTitle => "پخش محلی"
+        .NextPlayBody => "آهنگ‌های کاتالوگ را آفلاین پخش کنید؛ با صف پخش، جابه‌جایی زمان، صدا و بدون شبکه."
         .OfflineFirst => "اول آفلاین"
         .NoTelemetry => "بدون ردیابی"
         .FootNote => "کاتالوگ هنگام شروع نوا بررسی می‌شود؛ هرگز پنجره را متوقف نمی‌کند."
@@ -468,6 +486,15 @@ fn fa(k: Key) -> str {
         .LibBack => "بازگشت"
         .LibUnknown => "نامشخص"
         .LibOf => "از"
+        .SearchLabel => "جست‌وجو در کتابخانه"
+        .SearchPlaceholder => "عنوان، هنرمند، آلبوم، سبک..."
+        .SearchClear => "پاک‌کردن"
+        .SearchHint => "عنوان‌ها، هنرمندان، هنرمندان آلبوم، آلبوم‌ها، سبک‌ها، ناشران و آهنگسازان را جست‌وجو می‌کند. با title:، artist:، album_artist:، album:، genre:، label: یا composer: محدود کنید."
+        .SearchResultsTitle => "نتایج جست‌وجو"
+        .SearchLoading => "در حال جست‌وجو در کاتالوگ..."
+        .SearchEmptyTitle => "هیچ آهنگی با این جست‌وجو پیدا نشد"
+        .SearchEmptyNote => "واژه‌های کمتری، املای دیگری یا پیشوند میدان مانند artist:، album:، genre:، label: یا composer: را امتحان کنید."
+        .SearchError => "جست‌وجو کامل نشد."
         .InboxStageTitle => "افزودن موسیقی به صف بررسی"
         .InboxStageHint => "مسیر یک پوشه یا یک فایل صوتی را بنویسید، پوشهٔ مقصد فایل‌های تأییدشده را انتخاب کنید و آن را به صف بیفزایید. تا زمانی که بررسی و تأیید نکنید چیزی بایگانی نمی‌شود."
         .InboxSource => "پوشه یا فایل صوتی مبدأ"
@@ -552,12 +579,14 @@ test "every key has text in both languages" {
         Key.NotBuiltYet, Key.GateTitle, Key.GateSub, Key.Checking, Key.Ready, Key.NeedsAttention, Key.GateWait,
         Key.FactEngine, Key.FactFts, Key.FactTrack, Key.FactResult, Key.FtsWorking, Key.FtsMissing, Key.DetailReady,
         Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.NextTag, Key.ThenTag,
-        Key.NextEditsTitle, Key.NextEditsBody, Key.NextSearchTitle, Key.NextSearchBody,
+        Key.NextEditsTitle, Key.NextEditsBody, Key.NextPlayTitle, Key.NextPlayBody,
         Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
         Key.FacetTracks, Key.FacetAlbums, Key.FacetArtists, Key.FacetAlbumArtists, Key.FacetGenres,
         Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,
         Key.LibEmptyTitle, Key.LibEmptyNote, Key.LibLoading, Key.LibError,
         Key.LibPrev, Key.LibNext, Key.LibBack, Key.LibUnknown, Key.LibOf,
+        Key.SearchLabel, Key.SearchPlaceholder, Key.SearchClear, Key.SearchHint,
+        Key.SearchResultsTitle, Key.SearchLoading, Key.SearchEmptyTitle, Key.SearchEmptyNote, Key.SearchError,
         Key.InboxStageTitle, Key.InboxStageHint, Key.InboxSource, Key.InboxDest,
         Key.InboxStage, Key.InboxStaging, Key.InboxPending, Key.InboxApproved, Key.InboxRejected,
         Key.InboxFound, Key.InboxStagedCount, Key.InboxAlready, Key.InboxUnreadableCount,

@@ -338,9 +338,54 @@ priv fn track_page(mut c: Catalog, where_clause: str, params: [bsqlite.OwnedVal]
     TrackSlice { total, rows: out }
 }
 
+/// One page of full-text matches, ordered by title and artist, plus the whole match count.
+/// Field-prefixed words stay in the FTS expression (so the index still narrows the candidates)
+/// and are checked against their metadata column with a case-insensitive substring test.
+priv fn search_slice(mut c: Catalog, query: str, offset: u64, limit: u64) -> TrackSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    let spec = search_spec(query)
+    if spec.expr.is_empty() { return TrackSlice {} }
+    let extra = std.text.with_capacity(64)
+    for f in spec.filters {
+        std.text.push(mut extra, " AND instr(lower(tracks.${f.column}), ?) > 0")
+    }
+    let from = "FROM tracks_fts JOIN tracks ON tracks.id = tracks_fts.rowid WHERE tracks_fts MATCH ?${extra}"
+    let count_sql = "SELECT count(*) ${from}"
+    let count_params: Vec<bsqlite.OwnedVal> = []
+    count_params.push(bsqlite.OwnedVal.text(spec.expr.clone()))
+    for f in spec.filters { count_params.push(bsqlite.OwnedVal.text(std.text.lower(f.piece))) }
+    let total = found_count(c.db.query_params(count_sql, count_params)?)
+    let page_sql = "SELECT tracks.id, tracks.path, tracks.title, tracks.artist, tracks.album_artist, tracks.album, tracks.genre, tracks.year, tracks.label, tracks.composer, tracks.format, tracks.folder, tracks.duration_ms ${from} ORDER BY tracks.title COLLATE NOCASE, tracks.artist COLLATE NOCASE, tracks.id LIMIT ? OFFSET ?"
+    let page_params: Vec<bsqlite.OwnedVal> = []
+    page_params.push(bsqlite.OwnedVal.text(spec.expr))
+    for f in spec.filters { page_params.push(bsqlite.OwnedVal.text(std.text.lower(f.piece))) }
+    page_params.push(.Int(limit.to_i64()))
+    page_params.push(.Int(offset.to_i64()))
+    let rows = c.db.query_params(page_sql, page_params)?
+    let out: Vec<TrackRow> = []
+    for row in rows.rows {
+        let id = if row.vals[0].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        let path = match row.vals[1].as_str() { .Some(v) => v.clone(), .None => "" }
+        let title = match row.vals[2].as_str() { .Some(v) => v.clone(), .None => "" }
+        let artist = match row.vals[3].as_str() { .Some(v) => v.clone(), .None => "" }
+        let album_artist = match row.vals[4].as_str() { .Some(v) => v.clone(), .None => "" }
+        let album = match row.vals[5].as_str() { .Some(v) => v.clone(), .None => "" }
+        let genre = match row.vals[6].as_str() { .Some(v) => v.clone(), .None => "" }
+        let year = if row.vals[7].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        let label = match row.vals[8].as_str() { .Some(v) => v.clone(), .None => "" }
+        let composer = match row.vals[9].as_str() { .Some(v) => v.clone(), .None => "" }
+        let format = match row.vals[10].as_str() { .Some(v) => v.clone(), .None => "" }
+        let folder = match row.vals[11].as_str() { .Some(v) => v.clone(), .None => "" }
+        let duration_ms = if row.vals[12].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        out.push(TrackRow { id, path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms })
+    }
+    TrackSlice { total, rows: out }
+}
+
 /// Answers one library page request. Groups are listed without `in_group` (except for `Tracks`,
-/// which always lists tracks); tracks are listed inside the named group otherwise. Failures are
-/// reported on the page instead of failing the library thread.
+/// which always lists tracks); tracks are listed inside the named group otherwise. When `query`
+/// has searchable text, a page of matching tracks is returned instead, ordered by title and
+/// artist.
+/// Failures are reported on the page instead of failing the library thread.
 pub fn Catalog.browse(mut c: Catalog, req: BrowseRequest) -> BrowsePage needs { std.sys.Fs } {
     let limit = if req.limit == 0 || req.limit > 200 { 25 } else { req.limit }
     let out = BrowsePage {
@@ -349,7 +394,19 @@ pub fn Catalog.browse(mut c: Catalog, req: BrowseRequest) -> BrowsePage needs { 
         in_group: req.in_group,
         group: req.group.clone(),
         detail: req.detail.clone(),
+        query: req.query.clone(),
         offset: req.offset,
+    }
+    if !req.query.trim().is_empty() {
+        let got = try { search_slice(mut c, req.query, req.offset, limit)? } catch { e => {
+            out.error = "catalog: ${e}"
+            return out
+        } }
+        out.total = got.total
+        let rows: Vec<BrowseRow> = Vec.with_capacity(got.rows.len())
+        for row in move got.rows { rows.push(.Track(row)) }
+        out.rows = rows
+        return out
     }
     if req.facet == .Tracks || req.in_group {
         let got = try {
@@ -814,6 +871,78 @@ test "catalog writes, searches through FTS5 triggers, updates and deletes" {
         let _ = c.db.exec("DELETE FROM tracks WHERE id = 2")?
         assert c.track_count()? == 1
         assert c.search("barf", 10)?.is_empty()
+    }
+}
+
+test "catalog search page finds words, fields, pages and rejects operator syntax safely" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer Catalog.close(move c)
+        let _ = c.db.exec("BEGIN")?
+        c.put_track(TrackInput { path: "/m/a.flac", title: "Nava", artist: "Parisa", album_artist: "Parisa", album: "Start", genre: "Pop", year: 2024, label: "Nava", composer: "Parisa", format: "flac", folder: "/m", duration_ms: 180_000 })?
+        c.put_track(TrackInput { path: "/m/b.flac", title: "Barf", artist: "Kourosh", album_artist: "Kourosh", album: "Winter", genre: "Pop", year: 2020, label: "Nava", composer: "Yade", format: "flac", folder: "/m", duration_ms: 245_000 })?
+        c.put_track(TrackInput { path: "/m/c.mp3", title: "Dawn", artist: "Parisa", album_artist: "Various", album: "Start", genre: "Jazz", year: 2024, label: "Other", composer: "Yade", format: "mp3", folder: "/m/sub", duration_ms: 61_000 })?
+        c.put_track(TrackInput { path: "/m/d.mp3", title: "جست\u{200C}وجو", artist: "پریسا", album_artist: "پریسا", album: "شروع", genre: "پاپ", year: 2022, label: "برچسب", composer: "پریسا", format: "mp3", folder: "/m/fa", duration_ms: 91_000 })?
+        let _ = c.db.exec("COMMIT")?
+
+        // A plain word matches any indexed metadata column and all rows are tracks.
+        let all = c.browse(BrowseRequest { req: 1, facet: .Albums, query: "nava", offset: 0, limit: 10 })
+        assert all.error.is_empty() && all.req == 1 && all.query == "nava" && all.facet is .Albums
+        assert all.total == 2 && all.rows.len() == 2
+        let has_nava = false
+        let has_barf = false
+        for row in all.rows {
+            match row {
+                .Track(t) => {
+                    if t.title == "Nava" { has_nava = true }
+                    if t.title == "Barf" { has_barf = true }
+                }
+                .Group(_) => assert false
+            }
+        }
+        assert has_nava && has_barf
+
+        // Prefix matching and column prefixes narrow the page.
+        let prefix = c.browse(BrowseRequest { req: 2, facet: .Tracks, query: "kour", offset: 0, limit: 10 })
+        assert prefix.error.is_empty() && prefix.total == 1 && prefix.rows.len() == 1
+        let .Track(prefix_row) = prefix.rows[0] else { assert false; return }
+        assert prefix_row.title == "Barf"
+        let artist = c.browse(BrowseRequest { req: 3, facet: .Tracks, query: "artist:parisa genre:jazz", offset: 0, limit: 10 })
+        assert artist.error.is_empty() && artist.total == 1 && artist.rows.len() == 1
+        let .Track(artist_row) = artist.rows[0] else { assert false; return }
+        assert artist_row.title == "Dawn"
+        let album_artist = c.browse(BrowseRequest { req: 4, facet: .Tracks, query: "album_artist:parisa", offset: 0, limit: 10 })
+        assert album_artist.total == 1
+        let composer = c.browse(BrowseRequest { req: 5, facet: .Tracks, query: "composer:yade", offset: 0, limit: 10 })
+        assert composer.total == 2
+        let persian = c.browse(BrowseRequest { req: 12, facet: .Tracks, query: "artist:پریسا", offset: 0, limit: 10 })
+        assert persian.error.is_empty() && persian.total == 1 && persian.rows.len() == 1
+        let .Track(persian_row) = persian.rows[0] else { assert false; return }
+        assert persian_row.artist == "پریسا"
+        let zwnj = c.browse(BrowseRequest { req: 13, facet: .Tracks, query: "جست\u{200C}وجو", offset: 0, limit: 10 })
+        assert zwnj.error.is_empty() && zwnj.total == 1 && zwnj.rows.len() == 1
+
+        // Match counts and pages cover all hits.
+        let page1 = c.browse(BrowseRequest { req: 6, facet: .Tracks, query: "yade", offset: 0, limit: 1 })
+        let page2 = c.browse(BrowseRequest { req: 7, facet: .Tracks, query: "yade", offset: 1, limit: 1 })
+        assert page1.total == 2 && page1.rows.len() == 1
+        assert page2.total == 2 && page2.rows.len() == 1
+        let .Track(one) = page1.rows[0] else { assert false; return }
+        let .Track(two) = page2.rows[0] else { assert false; return }
+        assert one.title != two.title
+        let beyond = c.browse(BrowseRequest { req: 8, facet: .Tracks, query: "yade", offset: 5, limit: 1 })
+        assert beyond.total == 2 && beyond.rows.is_empty()
+
+        // FTS operators and punctuation in the query are data, not syntax.
+        let hostile = c.browse(BrowseRequest { req: 9, facet: .Tracks, query: "\" OR 1=1 --", offset: 0, limit: 10 })
+        assert hostile.error.is_empty() && hostile.total == 0 && hostile.rows.is_empty()
+        let marks = c.browse(BrowseRequest { req: 10, facet: .Tracks, query: "--- \"\"", offset: 0, limit: 10 })
+        assert marks.error.is_empty() && marks.total == 0 && marks.rows.is_empty()
+
+        // No query (or only spaces) still browses facets as before.
+        let groups = c.browse(BrowseRequest { req: 11, facet: .Artists, query: "   ", offset: 0, limit: 25 })
+        assert groups.error.is_empty() && groups.total == 3 && groups.rows.len() == 3
+        assert groups.rows[0] is .Group(_)
     }
 }
 

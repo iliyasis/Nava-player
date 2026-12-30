@@ -85,6 +85,7 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
                     in_group: req.in_group,
                     group: req.group.clone(),
                     detail: req.detail.clone(),
+                    query: req.query.clone(),
                     offset: req.offset,
                     error: "catalog is unavailable".clone(),
                 }
@@ -209,6 +210,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                     in_group: s.browse.in_group,
                     group: s.browse.group.clone(),
                     detail: s.browse.detail.clone(),
+                    query: s.browse.query.clone(),
                     offset: s.browse.offset,
                     limit: s.browse.limit,
                 }))
@@ -384,6 +386,35 @@ fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.En
     0
 }
 
+/// Searches the local catalog from the command line and prints matching tracks.
+fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = data_dir(home)
+    let cat = try { Catalog.open(dir.clone())? } catch { e => {
+        say("nava search: could not open the catalog: ${e}\n")
+        return 1
+    } }
+    let page = cat.browse(BrowseRequest { req: 1, facet: .Tracks, query: query.clone(), offset: 0, limit: 100 })
+    Catalog.close(move cat)
+    if !page.error.is_empty() {
+        say("nava search: ${page.error}\n")
+        return 1
+    }
+    say("nava search: ${page.total} matches for \"${query}\"\n")
+    for row in page.rows {
+        match row {
+            .Track(t) => {
+                let meta = if t.album.is_empty() { t.artist.clone() } else if t.artist.is_empty() { t.album.clone() } else { "${t.artist} / ${t.album}" }
+                let year = if t.year > 0 { "${t.year}" } else { "" }
+                let tail = if year.is_empty() { "" } else { " (${year})" }
+                say("  #${t.id} ${t.title} — ${meta}${tail} [${t.format}]\n")
+                say("    ${t.path}\n")
+            }
+            .Group(_) => {}
+        }
+    }
+    0
+}
+
 /// Rejects one pending import from the command line; the source file stays where it is.
 fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let id = std.num.parse_u64(id_text) ?? 0
@@ -427,6 +458,14 @@ pub fn main() -> u8 {
                 let home = if args.len() > 1 { args[1].clone() } else { "" }
                 return inbox_cli(home)
             }
+            if args[0] == "--search" {
+                if args.len() < 2 {
+                    say("usage: Nava --search QUERY [HOME]\n")
+                    return 2
+                }
+                let home = if args.len() > 2 { args[2].clone() } else { "" }
+                return search_cli(args[1].clone(), home)
+            }
             if args[0] == "--approve" {
                 if args.len() < 2 {
                     say("usage: Nava --approve ID [copy|move] [HOME]\n")
@@ -460,10 +499,10 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (import review)\n")
+                say("nava 0.1.0-dev (local search)\n")
                 return 0
             }
-            say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--home DIR] [--version]\n")
+            say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--home DIR] [--version]\n")
             return 2
         }
         run_app("")
@@ -507,6 +546,13 @@ test "the library thread answers browse requests from the real catalog" {
             let got3 = news.recv_timeout(5_000_000_000).ok()
             let .Some(.Page(page3)) = got3 else { assert false; return }
             assert page3.req == 3 && page3.total == 2 && page3.rows.len() == 1
+            let _ = orders.try_send(.Browse(BrowseRequest { req: 4, facet: .Tracks, query: "parisa".clone(), offset: 0, limit: 25 }))
+            let got4 = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Page(page4)) = got4 else { assert false; return }
+            assert page4.req == 4 && page4.query == "parisa" && page4.error.is_empty()
+            assert page4.total == 1 && page4.rows.len() == 1
+            let .Track(hit) = page4.rows[0] else { assert false; return }
+            assert hit.title == "Nava"
             let _ = orders.try_send(.Quit)
             let _ = t.join()
         }

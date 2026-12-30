@@ -80,25 +80,29 @@ pub enum BrowseRow {
 
 /// One request for a page of the library. Without `in_group` a facet lists its groups (except
 /// `Tracks`, which always lists tracks); with `in_group` it lists the tracks inside
-/// `group`/`detail`, where an empty `group` means the unknown group. `req` lets the window drop
-/// stale answers.
+/// `group`/`detail`, where an empty `group` means the unknown group. When `query` is non-empty
+/// the answer is a page of matching tracks from the full-text index instead, ordered by title
+/// and artist. `req` lets the window drop stale answers.
 pub struct BrowseRequest {
     pub req: u64 = 0
     pub facet: Facet = .Tracks
     pub in_group: bool = false
     pub group: str = ""
     pub detail: str = ""
+    pub query: str = ""
     pub offset: u64 = 0
     pub limit: u64 = 25
 }
 
-/// The library thread's answer to a `BrowseRequest`.
+/// The library thread's answer to a `BrowseRequest`. `query` echoes the search text when the
+/// page is a search answer.
 pub struct BrowsePage {
     pub req: u64 = 0
     pub facet: Facet = .Tracks
     pub in_group: bool = false
     pub group: str = ""
     pub detail: str = ""
+    pub query: str = ""
     pub offset: u64 = 0
     pub total: u64 = 0
     pub rows: Vec<BrowseRow> = []

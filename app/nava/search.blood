@@ -1,0 +1,187 @@
+/// Local search query building: turns whatever the user typed into a safe FTS5 MATCH
+/// expression plus optional field filters. Pure; no database or I/O here.
+///
+/// Every word becomes a quoted prefix term (`"nava"*`), so punctuation and FTS operators in
+/// user input can never change the query's shape. Known field prefixes narrow a word to one
+/// metadata column: `artist:parisa`, `album_artist:parisa`, `album:start`, `genre:pop`,
+/// `label:nava`, `composer:yade`, `title:nava`. Unknown prefixes are searched as ordinary text.
+///
+/// The catalog's pure-Blood FTS5 engine supports plain terms and prefixes but not FTS5 column
+/// filter syntax (`artist:"..."`), so field words stay in the MATCH expression as ordinary
+/// terms and are also returned as filters for the catalog to check against the column.
+namespace nava
+
+/// The most terms one query may carry; beyond this, extra words are ignored.
+pub const SEARCH_MAX_TERMS: u64 = 16
+
+/// One word-scoped constraint: `piece` must occur in `column`.
+pub struct SearchFilter {
+    pub column: str = ""
+    pub piece: str = ""
+}
+
+/// What a search text means: the FTS5 MATCH expression and the column filters to apply on top.
+pub struct SearchSpec {
+    pub expr: str = ""
+    pub filters: Vec<SearchFilter> = []
+}
+
+priv fn is_search_space(c: u32) -> bool {
+    c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32 || c == 0x00A0u32 || c == 0x3000u32
+}
+
+/// True for a scalar that should stay inside a search word. Combining marks are dropped, and
+/// punctuation (including ZWNJ and Arabic punctuation) splits words so both sides stay
+/// searchable.
+priv fn is_word_scalar(c: u32) -> bool {
+    if (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) { return true }
+    if c == 0x5Fu32 { return true }
+    if c == 0x00D7u32 || c == 0x00F7u32 { return false }
+    if c == 0x060Cu32 || c == 0x061Bu32 || c == 0x061Fu32 || c == 0x06D4u32 { return false }
+    if c >= 0x066Au32 && c <= 0x066Du32 { return false }
+    if c >= 0x0300u32 && c <= 0x036Fu32 { return false }
+    if c >= 0x064Bu32 && c <= 0x065Fu32 { return false }
+    if c == 0x0670u32 { return false }
+    if c >= 0x00C0u32 && c < 0x2000u32 { return true }
+    if c >= 0x2070u32 && c < 0x1F000u32 {
+        if c >= 0x3000u32 && c <= 0x303Fu32 { return false }
+        if c >= 0xFF00u32 && c <= 0xFF0Fu32 { return false }
+        if c >= 0xFF1Au32 && c <= 0xFF20u32 { return false }
+        if c >= 0xFF3Bu32 && c <= 0xFF40u32 { return false }
+        if c >= 0xFF5Bu32 && c <= 0xFF65u32 { return false }
+        return true
+    }
+    false
+}
+
+/// The indexed column a prefix names, or empty when the prefix is not a known field.
+priv fn field_column(name: str) -> str {
+    let low = std.text.lower(name)
+    if low == "title" { "title" }
+    else if low == "artist" { "artist" }
+    else if low == "albumartist" || low == "album_artist" || low == "album-artist" { "album_artist" }
+    else if low == "album" { "album" }
+    else if low == "genre" { "genre" }
+    else if low == "label" { "label" }
+    else if low == "composer" { "composer" }
+    else { "" }
+}
+
+priv fn colon_at(word: str) -> u64 {
+    let i: u64 = 0
+    while i < word.len() {
+        if std.text.byte(word, i) == 58u8 { return i }
+        i += 1
+    }
+    u64.MAX
+}
+
+priv fn push_term(mut out: Vec<str>, mut filters: Vec<SearchFilter>, field: str, piece: str) {
+    if out.len() >= SEARCH_MAX_TERMS || piece.is_empty() { return }
+    out.push("\"${piece}\"*")
+    if !field.is_empty() {
+        filters.push(SearchFilter { column: field.clone(), piece: piece.clone() })
+    }
+}
+
+priv fn add_terms(mut out: Vec<str>, mut filters: Vec<SearchFilter>, field: str, body: str) {
+    let piece = ""
+    for c in body.chars() {
+        if is_word_scalar(c) {
+            piece = "${piece}${std.text.from_scalar(c)}"
+        } else if !piece.is_empty() {
+            push_term(mut out, mut filters, field, piece.clone())
+            piece = ""
+        }
+    }
+    if !piece.is_empty() { push_term(mut out, mut filters, field, piece.clone()) }
+}
+
+priv fn add_word(mut out: Vec<str>, mut filters: Vec<SearchFilter>, word: str) {
+    let colon = colon_at(word)
+    if colon > 0 && colon != u64.MAX {
+        let field = field_column(word[0..colon].clone())
+        if !field.is_empty() {
+            add_terms(mut out, mut filters, field, word[colon + 1..word.len()].clone())
+            return
+        }
+    }
+    add_terms(mut out, mut filters, "", word)
+}
+
+/// Builds the search specification for `text`. `expr` is empty when the query has no searchable
+/// words; callers treat that as "no matches" rather than running FTS.
+pub fn search_spec(text: str) -> SearchSpec {
+    let terms: Vec<str> = []
+    let filters: Vec<SearchFilter> = []
+    let word = std.text.with_capacity(32)
+    for c in text.chars() {
+        if is_search_space(c) {
+            if word.len() > 0 {
+                add_word(mut terms, mut filters, word.clone())
+                word = std.text.with_capacity(32)
+            }
+        } else {
+            std.text.push(mut word, std.text.from_scalar(c))
+        }
+    }
+    if word.len() > 0 { add_word(mut terms, mut filters, word.clone()) }
+    SearchSpec { expr: std.text.join(terms, " "), filters }
+}
+
+test "search builds quoted prefix terms for ordinary words" {
+    assert search_spec("").expr == "" && search_spec("").filters.is_empty()
+    assert search_spec("   \t\n ").expr == ""
+    assert search_spec("Nava").expr == "\"Nava\"*"
+    assert search_spec("  parisa   nava ").expr == "\"parisa\"* \"nava\"*"
+    assert search_spec("Jay-Z").expr == "\"Jay\"* \"Z\"*"
+    assert search_spec("rock & roll!").expr == "\"rock\"* \"roll\"*"
+}
+
+test "search field prefixes filter indexed columns and unknown prefixes stay text" {
+    let artist = search_spec("artist:Parisa")
+    assert artist.expr == "\"Parisa\"*" && artist.filters.len() == 1
+    assert artist.filters[0].column == "artist" && artist.filters[0].piece == "Parisa"
+
+    let album_artist = search_spec("albumartist:Parisa")
+    assert album_artist.expr == "\"Parisa\"*" && album_artist.filters.len() == 1
+    assert album_artist.filters[0].column == "album_artist"
+    let album_artist2 = search_spec("album_artist:Parisa")
+    assert album_artist2.filters[0].column == "album_artist"
+
+    let mixed = search_spec("ALBUM:Start genre:Pop")
+    assert mixed.expr == "\"Start\"* \"Pop\"*" && mixed.filters.len() == 2
+    assert mixed.filters[0].column == "album" && mixed.filters[1].column == "genre"
+
+    let prefixed = search_spec("label:\"Nava\" composer:Yade title:Nava")
+    assert prefixed.expr == "\"Nava\"* \"Yade\"* \"Nava\"*" && prefixed.filters.len() == 3
+    assert prefixed.filters[0].column == "label" && prefixed.filters[1].column == "composer"
+    assert prefixed.filters[2].column == "title"
+
+    // Unknown prefixes and a prefix without a value are not FTS syntax.
+    let unknown = search_spec("foo:bar")
+    assert unknown.expr == "\"foo\"* \"bar\"*" && unknown.filters.is_empty()
+    assert search_spec("title:").expr == ""
+    assert search_spec("artist: ---").expr == ""
+}
+
+test "search strips FTS operators and copes with Persian words and ZWNJ" {
+    assert search_spec("\" OR 1=1 --").expr == "\"OR\"* \"1\"* \"1\"*"
+    assert search_spec("NEAR(foo bar)").expr == "\"NEAR\"* \"foo\"* \"bar\"*"
+    assert search_spec("نوا").expr == "\"نوا\"*"
+    let zwnj_word = "جست\u{200C}وجوی"
+    assert search_spec(zwnj_word).expr == "\"جست\"* \"وجوی\"*"
+    let persian = search_spec("artist:جست\u{200C}وجو")
+    assert persian.expr == "\"جست\"* \"وجو\"*" && persian.filters.len() == 2
+    assert persian.filters[0].column == "artist" && persian.filters[1].column == "artist"
+}
+
+test "search caps the number of terms" {
+    let many = "a b c d e f g h i j k l m n o p q r s t"
+    let got = search_spec(many)
+    assert got.expr.contains("\"p\"*")
+    assert !got.expr.contains("\"q\"*")
+    let scoped = search_spec("artist:a artist:b artist:c artist:d artist:e artist:f artist:g artist:h artist:i artist:j artist:k artist:l artist:m artist:n artist:o artist:p artist:q")
+    assert scoped.filters.len() == 16
+    assert scoped.filters[15].piece == "p"
+}
