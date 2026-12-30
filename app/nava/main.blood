@@ -43,6 +43,7 @@ fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std
         let m = (try inbox.recv()).ok() ?? return
         match move m {
             .Quit => return
+            .Lists(q) => { let _ = news.try_send(.Lists(cat.lists(q))) }
             .Browse(req) => {
                 let page = cat.browse(req)
                 let _ = news.try_send(.Page(move page))
@@ -78,6 +79,7 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
         let m = (try inbox.recv()).ok() ?? return
         match move m {
             .Quit => return
+            .Lists(q) => { let _ = news.try_send(.Lists(ListReply { req: q.req, failed: true })) }
             .Browse(req) => {
                 let page = BrowsePage {
                     req: req.req,
@@ -180,6 +182,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let s = State { lang: lang }
         let last_lang = lang
         let sent_req: u64 = 0
+        let sent_lists: u64 = 0
         let sent_inbox: u64 = 0
         let sent_stage: u64 = 0
         let sent_edit: u64 = 0
@@ -211,6 +214,10 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
             // A pure state change that bumps `browse.req` becomes one order to the library
             // thread. Old answers stay harmless: `hear` drops any page but the newest.
+            if s.lists.req != sent_lists {
+                let _ = orders.try_send(.Lists(s.lists.request()))
+                sent_lists = s.lists.req
+            }
             if s.browse.req != sent_req {
                 let _ = orders.try_send(.Browse(BrowseRequest {
                     req: s.browse.req,
@@ -595,7 +602,7 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (player)\n")
+                say("nava 0.1.0-dev (playlists)\n")
                 return 0
             }
             say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")

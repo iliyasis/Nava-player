@@ -159,6 +159,7 @@ pub struct State {
     pub browse: BrowseState = BrowseState {}
     pub inbox: InboxState = InboxState {}
     pub player: PlayerState = PlayerState {}
+    pub lists: Lists = Lists {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -186,6 +187,7 @@ pub fn Page.note_key(p: Page) -> Key {
 /// Moves to a page. Entering Library asks the library thread for the current page again.
 pub fn State.go(mut s: State, p: Page) {
     s.page = p
+    if p == .Playlists && !s.lists.busy { s.lists.refresh() }
     if p == .Library { s.reload_browse() }
     if p == .Inbox { s.reload_inbox() }
 }
@@ -552,6 +554,7 @@ pub fn State.set_volume(mut s: State, raw: f32) {
 /// Takes in news from another thread. Pure.
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
+        .Lists(reply) => s.lists.receive(move reply)
         .Catalog { ok, fts, tracks, sqlite, detail } => {
             s.catalog = CatalogStatus { checked: true, ok, fts, tracks, sqlite, detail }
         }

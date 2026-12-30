@@ -1,0 +1,324 @@
+namespace nava
+
+/// Empty rule means a manual list. Only catalog IDs are saved.
+@derive(std.Json)
+pub struct Playlist {
+    pub name: str
+    pub rule: str
+    pub ids: Vec<u64> = []
+}
+
+@derive(std.Json)
+pub struct Book {
+    pub items: Vec<Playlist> = []
+}
+
+pub struct ListRequest {
+    pub req: u64
+    pub index: u64
+    pub save: str = ""
+}
+
+pub struct ListReply {
+    pub req: u64
+    pub failed: bool = false
+    pub book: Book = Book {}
+    pub rows: Vec<TrackRow> = []
+}
+
+@derive(Copy)
+pub enum ListEdit { Create, Rename, Delete, Add, Remove(u64), Up(u64), Undo, Redo }
+
+struct Snapshot { text: str, index: u64 }
+
+pub struct Lists {
+    pub offset: u64 = 0
+    previous_rows: Vec<TrackRow> = []
+    pub book: Book = Book {}
+    pub rows: Vec<TrackRow> = []
+    pub index: u64 = 0
+    pub req: u64 = 0
+    pub busy: bool = false
+    pub ready: bool = false
+    pub failed: bool = false
+    pub name: str = ""
+    pub rule: str = ""
+    pub undo: Vec<Snapshot> = []
+    pub redo: Vec<Snapshot> = []
+    before: Option<Snapshot> = .None
+    action: ListEdit = .Create
+}
+
+fn Lists.refresh(mut l: Lists) {
+    l.req += 1
+    l.busy = true
+    l.failed = false
+}
+
+fn Lists.select(mut l: Lists, i: u64) {
+    if l.busy || i >= l.book.items.len() { return }
+    l.index = i
+    l.offset = 0
+    l.rows = []
+    l.refresh()
+}
+
+fn Lists.request(l: Lists) -> ListRequest {
+    ListRequest { req: l.req, index: l.index, save: if l.before is .Some(_) { std.json.encode(l.book) } else { "" } }
+}
+
+priv fn Lists.restore(mut l: Lists, snap: Snapshot) {
+    l.book = (try std.json.decode<Book>(snap.text)).ok() ?? return
+    l.index = snap.index
+}
+
+fn Lists.receive(mut l: Lists, move reply: ListReply) {
+    if reply.req != l.req { return }
+    l.busy = false
+    l.failed = reply.failed
+    let old = std.mem.replace(mut l.before, .None)
+    if move old is .Some(prev) {
+        if reply.failed {
+            l.restore(prev)
+            l.rows = std.mem.replace(mut l.previous_rows, [])
+            return
+        }
+        l.previous_rows = []
+        match l.action {
+            .Undo => { let _ = try l.undo.pop(); l.redo.push(prev) }
+            .Redo => { let _ = try l.redo.pop(); l.undo.push(prev) }
+            _ => {
+                if l.undo.len() >= 50 { let _ = try l.undo.remove(0) }
+                l.undo.push(prev)
+                l.redo = []
+                if l.action is .Create || l.action is .Rename { l.name = ""; l.rule = "" }
+            }
+        }
+    }
+    if reply.failed { l.ready = false; return }
+    l.ready = true
+    l.book = reply.book
+    l.rows = reply.rows
+    if l.offset >= l.rows.len() { l.offset = 0 }
+    if l.index >= l.book.items.len() { l.index = 0 }
+}
+
+fn State.edit_list(mut s: State, edit: ListEdit) {
+    let current = s.player.current()
+    s.lists.change(edit, current)
+}
+
+priv fn Lists.change(mut l: Lists, edit: ListEdit, current: Option<TrackRow>) {
+    if !l.ready || l.busy { return }
+    let i = l.index
+    let prev = Snapshot { text: std.json.encode(l.book), index: i }
+    let name = l.name.trim().clone()
+    if edit is .Create || edit is .Rename {
+        if name.is_empty() { return }
+        for item in l.book.items { if item.name == name { return } }
+    }
+    match edit {
+        .Undo => {
+            if l.undo.is_empty() { return }
+            l.restore(l.undo[l.undo.len() - 1])
+        }
+        .Redo => {
+            if l.redo.is_empty() { return }
+            l.restore(l.redo[l.redo.len() - 1])
+        }
+        .Create => {
+            l.index = l.book.items.len()
+            l.book.items.push(Playlist { name, rule: l.rule.trim().clone() })
+        }
+        _ => {
+            if i >= l.book.items.len() { return }
+            if !l.book.items[i].rule.is_empty() && !(edit is .Rename || edit is .Delete) { return }
+            match edit {
+                .Delete => { let _ = try l.book.items.remove(i); l.index = 0 }
+                .Rename => { l.book.items[i].name = name }
+                .Add => {
+                    let .Some(t) = current else { return }
+                    if l.book.items[i].ids.contains(t.id) { return }
+                    l.book.items[i].ids.push(t.id)
+                }
+                .Remove(k) => {
+                    if k >= l.book.items[i].ids.len() { return }
+                    let _ = try l.book.items[i].ids.remove(k)
+                }
+                .Up(k) => {
+                    if k == 0 || k >= l.book.items[i].ids.len() { return }
+                    let id = l.book.items[i].ids[k]
+                    l.book.items[i].ids[k] = l.book.items[i].ids[k - 1]
+                    l.book.items[i].ids[k - 1] = id
+                }
+                _ => return
+            }
+        }
+    }
+    // Keep the old view until the library acknowledges this edit.
+    l.previous_rows = std.mem.replace(mut l.rows, [])
+    match edit {
+        .Add | .Remove(_) | .Up(_) | .Rename => {
+            for row in l.previous_rows { l.rows.push(copy_track(row)) }
+            match edit {
+                .Add => if current is .Some(t) { l.rows.push(copy_track(t)) }
+                .Remove(k) => { let _ = try l.rows.remove(k) }
+                .Up(k) => {
+                    let t = copy_track(l.rows[k])
+                    l.rows[k] = copy_track(l.rows[k - 1])
+                    l.rows[k - 1] = t
+                }
+                _ => {}
+            }
+        }
+        _ => { l.offset = 0 }
+    }
+    l.before = .Some(prev)
+    l.action = edit
+    l.refresh()
+}
+
+fn State.play_list(mut s: State, i: u64) {
+    if s.lists.busy || i >= s.lists.rows.len() { return }
+    s.player.queue = []
+    for row in s.lists.rows { s.player.queue.push(copy_track(row)) }
+    s.player.has = true
+    s.play_at(i)
+}
+
+/// Resolve before the atomic write, so an unsuccessful reply always leaves storage unchanged.
+fn Catalog.lists(mut c: Catalog, q: ListRequest) -> ListReply needs { std.sys.Fs } {
+    let bad = ListReply { req: q.req, failed: true }
+    try {
+        let book = Book {}
+        let text = q.save.clone()
+        if text.is_empty() {
+            let result = c.db.query("SELECT value FROM meta WHERE key = 'playlists.v1'")?
+            if result.cell(0, 0) is .Some(v) { text = (v.as_str() ?? return bad).clone() }
+        }
+        if !text.is_empty() { book = (try std.json.decode<Book>(text)).ok() ?? return bad }
+        let rows: Vec<TrackRow> = []
+        if !book.items.is_empty() {
+            let item = book.items[if q.index < book.items.len() { q.index } else { 0 }]
+            if item.rule.is_empty() {
+                // Bound the parameter count and restore manual order within each batch.
+                let start = 0u64
+                while start < item.ids.len() {
+                    let end = std.num.min(start + 64, item.ids.len())
+                    let params: Vec<bsqlite.OwnedVal> = []
+                    let slots: Vec<str> = []
+                    for k in start..end {
+                        params.push(.Int(item.ids[k].to_i64()))
+                        slots.push("?")
+                    }
+                    let marks = std.text.join(slots, ",")
+                    let hits = track_page(mut c, "WHERE id IN ($marks)", params, 0, 64)?
+                    for k in start..end {
+                        for hit in hits.rows {
+                            if hit.id == item.ids[k] { rows.push(copy_track(hit)); break }
+                        }
+                        if rows.len() <= k { return bad }
+                    }
+                    start = end
+                }
+            } else {
+                rows = search_slice(mut c, item.rule, 0, 2147483647)?.rows
+            }
+        }
+        if !q.save.is_empty() {
+            let _ = c.db.exec_params("INSERT OR REPLACE INTO meta(key,value) VALUES('playlists.v1',?)", [bsqlite.OwnedVal.text(text)])?
+        }
+        ListReply { req: q.req, book, rows }
+    } catch { e => bad }
+}
+
+test "playlist edits are optimistic and failed undo keeps history and selection" {
+    let s = State {}
+    s.go(.Playlists)
+    s.hear(.Lists(ListReply { req: 1 }))
+    s.lists.name = "Mix"
+    s.edit_list(.Create)
+    assert s.lists.busy && s.lists.book.items[0].name == "Mix"
+    s.hear(.Lists(ListReply { req: 1, failed: true }))
+    assert s.lists.busy
+    s.hear(.Lists(ListReply { req: 2, book: Book { items: [Playlist { name: "Mix", rule: "" }] } }))
+    s.edit_list(.Undo)
+    assert s.lists.book.items.is_empty()
+    s.hear(.Lists(ListReply { req: 3, failed: true }))
+    assert s.lists.failed && s.lists.book.items[0].name == "Mix"
+    assert s.lists.undo.len() == 1 && s.lists.redo.is_empty()
+}
+
+priv fn sync_lists(mut s: State, mut c: Catalog) needs { std.sys.Fs } {
+    let q = s.lists.request()
+    s.hear(.Lists(c.lists(q)))
+}
+
+test "manual playlist order, queue, undo and redo survive catalog writes" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.open("/lists")?
+        defer c.close()
+        c.add_track("A","Test","Album","a.wav")?
+        c.add_track("B","Test","Album","b.wav")?
+        let s = State {}
+        s.go(.Playlists)
+        sync_lists(mut s, mut c)
+        assert s.lists.ready
+        s.lists.name = "دو آهنگ"
+        s.edit_list(.Create)
+        sync_lists(mut s, mut c)
+        assert !s.lists.failed
+        s.browse.rows = [.Track(TrackRow { id: 1 }), .Track(TrackRow { id: 2 })]
+        for i in 0u64..2 {
+            s.play_row(i)
+            s.edit_list(.Add)
+            sync_lists(mut s, mut c)
+            assert !s.lists.failed && s.lists.rows.len() == i + 1
+        }
+        s.edit_list(.Add)
+        assert !s.lists.busy
+        s.edit_list(.Up(1))
+        sync_lists(mut s, mut c)
+        s.play_list(0)
+        assert s.player.load_target.path == "b.wav" && s.player.queue.len() == 2
+        s.edit_list(.Remove(0))
+        sync_lists(mut s, mut c)
+        assert s.lists.rows.len() == 1 && s.player.queue.len() == 2
+        s.edit_list(.Undo)
+        sync_lists(mut s, mut c)
+        assert s.lists.rows.len() == 2 && s.lists.rows[0].title == "B"
+        s.edit_list(.Redo)
+        sync_lists(mut s, mut c)
+        let saved = c.lists(ListRequest { req: 99, index: 0 })
+        assert saved.book.items[0].name == "دو آهنگ" && saved.rows.len() == 1 && saved.rows[0].title == "A"
+    }
+}
+
+test "smart playlists refresh from local search and reject manual edits" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        let s = State {}
+        s.go(.Playlists)
+        sync_lists(mut s, mut c)
+        s.lists.name = "Jazz"
+        s.lists.rule = "genre:jazz"
+        s.edit_list(.Create)
+        sync_lists(mut s, mut c)
+        assert !s.lists.failed && s.lists.rows.is_empty()
+        c.put_track(TrackInput { title: "Test", genre: "Jazz", path: "test.wav" })?
+        c.put_track(TrackInput { title: "Jazz", genre: "Pop", path: "other.wav" })?
+        s.go(.Playlists)
+        sync_lists(mut s, mut c)
+        assert s.lists.rows.len() == 1 && s.lists.rows[0].title == "Test"
+        s.edit_list(.Remove(0))
+        assert !s.lists.busy
+        s.lists.name = "New"
+        s.edit_list(.Rename)
+        sync_lists(mut s, mut c)
+        assert s.lists.book.items[0].name == "New"
+        s.edit_list(.Delete)
+        sync_lists(mut s, mut c)
+        assert s.lists.book.items.is_empty()
+    }
+}

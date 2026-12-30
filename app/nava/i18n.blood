@@ -157,6 +157,17 @@ pub enum Key {
     ErrIo
     PlayerNowPlaying
     PlayerNothing
+    ListName
+    ListRule
+    ListCreate
+    ListRename
+    ListDelete
+    ListAdd
+    ListRemove
+    ListUp
+    ListUndo
+    ListRedo
+    ListFailed
     PlayerPlay
     PlayerPause
     PlayerPrev
@@ -328,8 +339,8 @@ fn en(k: Key) -> str {
         .HeroBody => "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer."
         .NextTag => "NEXT"
         .ThenTag => "THEN"
-        .NextEditsTitle => "Playlists and edits"
-        .NextEditsBody => "Hand-built playlists, edits that show at once, and undo and redo."
+        .NextEditsTitle => "Local recommendations"
+        .NextEditsBody => "Discover related tracks in your own library while offline."
         .NextOnlineTitle => "Online, when you ask"
         .NextOnlineBody => "Optional search, downloads and suggestions that never run on their own."
         .OfflineFirst => "Offline first"
@@ -432,6 +443,17 @@ fn en(k: Key) -> str {
         .ErrIo => "File error:"
         .PlayerNowPlaying => "NOW PLAYING"
         .PlayerNothing => "Nothing playing"
+        .ListName => "Unique playlist name"
+        .ListRule => "Smart search (optional, e.g. genre:jazz)"
+        .ListCreate => "Create"
+        .ListRename => "Rename"
+        .ListDelete => "Delete"
+        .ListAdd => "Add current track"
+        .ListRemove => "Remove"
+        .ListUp => "Move up"
+        .ListUndo => "Undo"
+        .ListRedo => "Redo"
+        .ListFailed => "Playlist changes could not be loaded or saved. Reopen Playlists to retry."
         .PlayerPlay => "Play"
         .PlayerPause => "Pause"
         .PlayerPrev => "Previous"
@@ -487,8 +509,8 @@ fn fa(k: Key) -> str {
         .HeroBody => "نوا با زبان Blood و همان معماری پنج‌رشته‌ای Bloodify بازنویسی می‌شود: پنجره‌ای که هرگز منتظر نمی‌ماند، رشته‌ای که مالک کاتالوگ است، پخش‌کننده، کارگرها و مصورساز."
         .NextTag => "بعدی"
         .ThenTag => "سپس"
-        .NextEditsTitle => "پلی‌لیست‌ها و ویرایش‌ها"
-        .NextEditsBody => "پلی‌لیست‌های دست‌ساز، ویرایش‌های فوری و بازگشت و ازنو."
+        .NextEditsTitle => "پیشنهادهای محلی"
+        .NextEditsBody => "آهنگ‌های مشابه را در کتابخانهٔ خودتان بدون اینترنت پیدا کنید."
         .NextOnlineTitle => "آنلاین، وقتی خودت بخواهی"
         .NextOnlineBody => "جست‌وجو، دانلود و پیشنهاد اختیاری که هرگز خودکار اجرا نمی‌شوند."
         .OfflineFirst => "اول آفلاین"
@@ -591,6 +613,17 @@ fn fa(k: Key) -> str {
         .ErrIo => "خطای فایل:"
         .PlayerNowPlaying => "در حال پخش"
         .PlayerNothing => "چیزی در حال پخش نیست"
+        .ListName => "نام یکتای پلی‌لیست"
+        .ListRule => "جست‌وجوی هوشمند (اختیاری، مثلاً genre:jazz)"
+        .ListCreate => "ساخت"
+        .ListRename => "تغییر نام"
+        .ListDelete => "حذف"
+        .ListAdd => "افزودن آهنگ فعلی"
+        .ListRemove => "برداشتن"
+        .ListUp => "انتقال به بالا"
+        .ListUndo => "بازگشت"
+        .ListRedo => "ازنو"
+        .ListFailed => "خواندن یا ذخیرهٔ تغییرات ممکن نشد. صفحهٔ پلی‌لیست‌ها را دوباره باز کنید."
         .PlayerPlay => "پخش"
         .PlayerPause => "توقف"
         .PlayerPrev => "قبلی"
@@ -649,6 +682,8 @@ test "every key has text in both languages" {
         Key.ErrNotFound, Key.ErrNotPending, Key.ErrDuplicate, Key.ErrUnavailable,
         Key.ErrCatalog, Key.ErrIo,
         Key.PlayerNowPlaying, Key.PlayerNothing, Key.PlayerPlay, Key.PlayerPause,
+        Key.ListName, Key.ListRule, Key.ListCreate, Key.ListRename, Key.ListDelete,
+        Key.ListAdd, Key.ListRemove, Key.ListUp, Key.ListUndo, Key.ListRedo, Key.ListFailed,
         Key.PlayerPrev, Key.PlayerNext, Key.PlayerLoading, Key.PlayerVolume, Key.PlayerError,
         Key.PlayerErrMissing, Key.PlayerErrNotSound, Key.PlayerErrDamaged, Key.PlayerErrNoSpeaker,
         Key.PlayerErrUnplugged, Key.PlayerErrSpeaker,
