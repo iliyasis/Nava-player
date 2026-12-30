@@ -288,6 +288,7 @@ pub enum ToPlayer {
 
 /// Orders from the window to the library thread.
 pub enum ToLibrary {
+    Lists(ListRequest)
     /// Ask for one page of the library.
     Browse(BrowseRequest)
     /// Walk a folder, read tags and heuristics, and stage every audio file for review.
@@ -306,6 +307,7 @@ pub enum ToLibrary {
 
 /// News from the library thread to the window. The window applies it to its own state.
 pub enum News {
+    Lists(ListReply)
     Catalog { ok: bool, fts: bool, tracks: u64, sqlite: str, detail: str }
     /// One page of the library, tagged with the request it answers.
     Page(BrowsePage)

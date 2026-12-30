@@ -4,6 +4,12 @@ namespace nava
 
 /// Messages that come from the window itself.
 pub enum Msg {
+    ListName(str)
+    ListRule(str)
+    ListEdit(ListEdit)
+    ListOpen(u64)
+    ListPage(u64)
+    ListPlay(u64)
     Go(Page)
     SetLang(Lang)
     /// Show a facet of the local catalog at its first page.
@@ -47,6 +53,12 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
+        .ListName(text) => { s.lists.name = text }
+        .ListRule(text) => { s.lists.rule = text }
+        .ListEdit(edit) => s.edit_list(edit)
+        .ListOpen(i) => s.lists.select(i)
+        .ListPage(offset) => if !s.lists.busy && offset < s.lists.rows.len() { s.lists.offset = offset }
+        .ListPlay(i) => s.play_list(i)
         .Go(p) => s.go(p)
         .SetLang(l) => s.set_lang(l)
         .OpenFacet(f) => s.open_facet(f)

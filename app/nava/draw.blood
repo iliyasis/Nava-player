@@ -344,6 +344,8 @@ const RED_BG: u32 = 0x3a1c22
 /// Which state field an Inbox text box edits.
 @derive(Copy)
 enum FieldTarget {
+    Name
+    Rule
     Source
     Dest
     Draft(ImportField)
@@ -351,6 +353,8 @@ enum FieldTarget {
 
 fn field_msg(target: FieldTarget, move text: str) -> Msg {
     match target {
+        .Name => .ListName(text)
+        .Rule => .ListRule(text)
         .Source => .ImportSource(text)
         .Dest => .ImportDest(text)
         .Draft(field) => .ImportDraft(field, text)
@@ -999,6 +1003,75 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
     }
 }
 
+fn lists_page(mut v: ui.View<Msg>, s: State) {
+    let l = s.lists
+    let enabled = l.ready && !l.busy
+    let unique = enabled && !l.name.trim().is_empty()
+    for item in l.book.items { if item.name == l.name.trim() { unique = false } }
+    v.row("fields", ui.Box { w: .Fill, gap: 12.0 }) { v =>
+        inbox_text_field(mut v, s, "name", .ListName, .Name, l.name)
+        inbox_text_field(mut v, s, "rule", .ListRule, .Rule, l.rule)
+    }
+    v.row("actions", ui.Box { w: .Fill, gap: 6.0 }) { v =>
+        inbox_tone_button(mut v, "new", t(s,.ListCreate), unique, GOLD, BG, .ListEdit(.Create))
+        inbox_tone_button(mut v, "rename", t(s,.ListRename), unique && !l.book.items.is_empty(), RAISED, TEXT, .ListEdit(.Rename))
+        inbox_tone_button(mut v, "undo", t(s,.ListUndo), enabled && !l.undo.is_empty(), RAISED, TEXT, .ListEdit(.Undo))
+        inbox_tone_button(mut v, "redo", t(s,.ListRedo), enabled && !l.redo.is_empty(), RAISED, TEXT, .ListEdit(.Redo))
+    }
+    if l.failed { v.text("failure", t(s,.ListFailed), v.style(ts(13.0, RED))) }
+    v.row("lists", ui.Box { w: .Fill, gap: 12.0 }) { v =>
+        v.col("rail", ui.Box { w: .Fixed { pt: 158.0 }, gap: 6.0 }) { v =>
+            for i in 0..l.book.items.len() {
+                v.col("list$i", ui.Box { w: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 8.0 }) }) { v =>
+                    v.on_click(.ListOpen(i))
+                    v.text_box("name", vt(s,l.book.items[i].name), .Fill, .Hug, v.style(ts(14.0, if i == l.index { GOLD } else { TEXT })))
+                }
+            }
+        }
+        v.col("contents", ui.Box { w: .Fill, gap: 8.0 }) { v =>
+            if l.index < l.book.items.len() {
+                let item = l.book.items[l.index]
+                let manual = item.rule.is_empty()
+                v.row("tools", ui.Box { w: .Fill, gap: 8.0 }) { v =>
+                    if manual {
+                        let add = if s.player.current() is .Some(tr) { !item.ids.contains(tr.id) } else { false }
+                        inbox_tone_button(mut v, "add", t(s,.ListAdd), enabled && add, GOLD, BG, .ListEdit(.Add))
+                    } else {
+                        v.text_box("rule", vt(s,item.rule), .Fill, .Hug, v.style(ts(14.0, GOLD)))
+                    }
+                    inbox_tone_button(mut v, "delete", t(s,.ListDelete), enabled, RED_BG, RED, .ListEdit(.Delete))
+                }
+                if l.busy && l.rows.is_empty() {
+                    v.text("loading", t(s,.PlayerLoading), v.style(ts(13.0, DIM)))
+                } else if l.ready {
+                    let end = std.num.min(l.offset + 25, l.rows.len())
+                    v.row("pager", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { v =>
+                        if l.offset >= 25 { lib_button(mut v,"prev",t(s,.LibPrev),.ListPage(l.offset - 25)) }
+                        v.text("count", vt(s,track_count_text(s.lang,l.rows.len())), v.style(ts(13.0,DIM)))
+                        if end < l.rows.len() { lib_button(mut v,"next",t(s,.LibNext),.ListPage(end)) }
+                    }
+                    for k in l.offset..end {
+                        let tr = l.rows[k]
+                        v.row("song$k", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { v =>
+                            v.col("play", ui.Box { w: .Fill, pad: ui.Insets.all(9.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)), hover_bg: .Some(ink(HOVER)), radius: 8.0 }) }) { v =>
+                                v.on_click(.ListPlay(k))
+                                v.text_box("title", lib_label(s,tr.title), .Fill, .Hug, v.style(ts(14.0, if s.player.is_current(tr.id) { GOLD } else { TEXT })))
+                                v.text_box("artist", lib_label(s,tr.artist), .Fill, .Hug, v.style(ts(12.0,DIM)))
+                            }
+                            if manual {
+                                inbox_tone_button(mut v,"up",t(s,.ListUp),k > 0,RAISED,TEXT,.ListEdit(.Up(k)))
+                                inbox_tone_button(mut v,"remove",t(s,.ListRemove),true,RAISED,RED,.ListEdit(.Remove(k)))
+                            }
+                        }
+                    }
+                }
+            } else {
+                v.text_box("hint", t(s,.NotePlaylists), .Fill, .Hug, v.style(ts(14.0,DIM)))
+            }
+        }
+    }
+}
+
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     let card_w = (inner - 14.0) * 0.5 - 36.0
     match s.page {
@@ -1016,7 +1089,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
         }
         .Settings => language_card(mut v, s, inner)
         .Library => library_card(mut v, s, inner)
-        .Playlists => placeholder(mut v, s, .Playlists, inner)
+        .Playlists => lists_page(mut v, s)
         .Inbox => inbox_page(mut v, s, inner)
         .Downloads => placeholder(mut v, s, .Downloads, inner)
     }
