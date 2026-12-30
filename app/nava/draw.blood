@@ -179,11 +179,43 @@ fn gate_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     }
 }
 
-fn next_card(mut v: ui.View<Msg>, s: State, key: str, title: Key, body: Key, tag: Key, width: f32) {
-    v.col(key, ui.Box { w: .Fill, pad: ui.Insets.all(18.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 14.0 }) }) { v =>
-        v.text("tag", t(s, tag), v.style(tsf(11.0, GOLD, FACE_MEDIUM)))
-        v.text("t", t(s, title), v.style(tsf(16.0, TEXT, FACE_SEMIBOLD)))
-        para(mut v, s, "b", s.lang.text(body), 13.0, DIM, FACE, width)
+fn recommendations(mut v: ui.View<Msg>, s: State) {
+    let p = s.picks
+    v.col("picks", ui.Box { w: .Fill, pad: ui.Insets.all(18.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 14.0 }) }) { v =>
+        v.row("head", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
+            v.text_box("title", t(s,.PicksTitle), .Fill, .Hug, v.style(tsf(19.0,TEXT,FACE_SEMIBOLD)))
+            if p.count > 0 || p.failed {
+                inbox_tone_button(mut v,"clear",t(s,.PicksClear),!p.busy,RAISED,TEXT,.ClearHistory)
+            }
+        }
+        if p.busy {
+            v.text("loading",t(s,.PlayerLoading),v.style(ts(13.0,DIM)))
+        } else if p.failed {
+            v.text("error",t(s,.PicksFailed),v.style(ts(13.0,RED)))
+        } else if p.rows.is_empty() {
+            v.text("empty",t(s,.PicksEmpty),v.style(ts(13.0,DIM)))
+        } else {
+            for pick in p.rows {
+                let tr = pick.track
+                let why: Key = match pick.reason {
+                    .Artist => .PickArtist
+                    .Genre => .PickGenre
+                    .Album => .PickAlbum
+                    .Composer => .PickComposer
+                    .History => .PickHistory
+                    .Discover => .PickDiscover
+                }
+                v.row("pick-${tr.id}", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.all(10.0),
+                    style: v.style(ui.Style { bg: .Some(ink(SIDE)), hover_bg: .Some(ink(HOVER)), radius: 9.0 }) }) { v =>
+                    v.on_click(.PlayPick(tr.id))
+                    v.col("names", ui.Box { w: .Fill }) { v =>
+                        v.text_box("title",lib_label(s,tr.title),.Fill,.Hug,v.style(tsf(14.0,TEXT,FACE_MEDIUM)))
+                        v.text_box("artist",lib_label(s,tr.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
+                    }
+                    v.text("why",t(s,why),v.style(ts(12.0,GOLD)))
+                }
+            }
+        }
     }
 }
 
@@ -1073,19 +1105,15 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
 }
 
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
-    let card_w = (inner - 14.0) * 0.5 - 36.0
     match s.page {
         .Home => {
+            recommendations(mut v, s)
             v.col("hero", ui.Box { w: .Fill, pad: ui.Insets.xy(26.0, 24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 18.0 }) }) { v =>
                 v.text("kicker", t(s, .Kicker), v.style(tsf(12.0, GOLD, FACE_MEDIUM)))
                 v.text("title", t(s, .HeroTitle), v.style(tsf(30.0, TEXT, FACE_BOLD)))
                 para(mut v, s, "line", s.lang.text(.HeroBody), 14.0, DIM, FACE, inner - 52.0)
             }
             gate_card(mut v, s, inner)
-            v.row("next", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-                next_card(mut v, s, "n1", .NextEditsTitle, .NextEditsBody, .NextTag, card_w)
-                next_card(mut v, s, "n2", .NextOnlineTitle, .NextOnlineBody, .ThenTag, card_w)
-            }
         }
         .Settings => language_card(mut v, s, inner)
         .Library => library_card(mut v, s, inner)

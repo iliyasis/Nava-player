@@ -1,0 +1,247 @@
+/// Local listening history and deterministic, metadata-based suggestions.
+namespace nava
+
+@derive(std.Json)
+struct Recent { ids: Vec<u64> = [] }
+
+pub struct PickRequest {
+    pub req: u64
+    pub seed: u64 = 0
+    pub finished: Vec<u64> = []
+    pub clear: bool = false
+    pub visible: bool = true
+}
+
+@derive(Copy)
+pub enum Reason { Artist, Genre, Album, Composer, History, Discover }
+
+pub struct Pick {
+    pub track: TrackRow
+    pub reason: Reason
+    score: u64
+}
+
+pub struct PickReply {
+    pub req: u64
+    pub failed: bool = false
+    pub count: u64 = 0
+    pub rows: Vec<Pick> = []
+}
+
+pub struct Picks {
+    pub req: u64 = 1
+    pub busy: bool = true
+    pub failed: bool = false
+    pub count: u64 = 0
+    pub rows: Vec<Pick> = []
+    pub last_ticket: u64 = 0
+    pub finished: Vec<u64> = []
+    pub clear: bool = false
+}
+
+fn Picks.refresh(mut p: Picks) {
+    p.req += 1
+    p.busy = true
+}
+
+fn State.pick_request(mut s: State) -> PickRequest {
+    PickRequest {
+        req: s.picks.req,
+        seed: if s.player.has { s.player.queue[s.player.index].id } else { 0 },
+        finished: std.mem.replace(mut s.picks.finished, []),
+        clear: std.mem.replace(mut s.picks.clear, false),
+        // Auto-advance sends another refresh when the new file opens.
+        visible: s.page is .Home && !s.player.loading,
+    }
+}
+
+fn State.play_pick(mut s: State, id: u64) {
+    if s.picks.busy { return }
+    for row in s.picks.rows {
+        if row.track.id == id {
+            s.player.queue = [copy_track(row.track)]
+            s.player.has = true
+            s.play_at(0)
+            return
+        }
+    }
+}
+
+struct Tags { artist: str, genre: str, album: str, composer: str }
+
+priv fn tags_for(t: TrackRow) -> Tags {
+    Tags {
+        artist: std.text.lower(t.artist.trim()), genre: std.text.lower(t.genre.trim()),
+        album: std.text.lower(t.album.trim()), composer: std.text.lower(t.composer.trim()),
+    }
+}
+
+priv fn affinity(a: Tags, b: Tags) -> (u64, Reason) {
+    let score = 0u64
+    let why = Reason.Discover
+    if !a.genre.is_empty() && a.genre == b.genre { score += 3; why = .Genre }
+    if !a.composer.is_empty() && a.composer == b.composer { score += 4; why = .Composer }
+    if !a.artist.is_empty() && a.artist == b.artist {
+        score += 6
+        why = .Artist
+        if !a.album.is_empty() && a.album == b.album { score += 2; why = .Album }
+    }
+    (score, why)
+}
+
+/// Keep only the best eight, preferring newer catalog entries on ties.
+priv fn consider(mut best: Vec<Pick>, move t: TrackRow, seed: Option<Tags>, recent: Vec<Tags>, heard: bool) {
+    let tags = tags_for(t)
+    let score = 0u64
+    let reason = Reason.Discover
+    if seed is .Some(a) {
+        let (points, why) = affinity(tags, a)
+        score = points * 10
+        reason = why
+    }
+    let weight = 1u64
+    for prior in recent {
+        let (points, _) = affinity(tags, prior)
+        if points > 0 && reason is .Discover { reason = .History }
+        score += points * weight
+        weight += 1
+    }
+    if heard { score = score / 4 } else { score += 1 }
+    let pos = best.len()
+    while pos > 0 {
+        let prev = best[pos - 1]
+        if prev.score > score || (prev.score == score && prev.track.id > t.id) { break }
+        pos -= 1
+    }
+    if pos >= 8 { return }
+    let next = Pick { track: t, score, reason }
+    for i in pos..best.len() { next = std.mem.replace(mut best[i], move next) }
+    if best.len() < 8 { best.push(next) }
+}
+
+fn Catalog.recommend(mut c: Catalog, q: PickRequest) -> PickReply needs { std.sys.Fs } {
+    let bad = PickReply { req: q.req, failed: true }
+    try {
+        let history = Recent {}
+        if !q.clear {
+            let result = c.db.query("SELECT value FROM meta WHERE key = 'recent.v1'")?
+            if result.cell(0,0) is .Some(v) {
+                history = (try std.json.decode<Recent>(v.as_str() ?? return bad)).ok() ?? return bad
+            }
+        }
+        for id in q.finished {
+            if history.ids.len() >= 20 { let _ = try history.ids.remove(0) }
+            history.ids.push(id)
+        }
+        if q.clear || !q.finished.is_empty() {
+            let _ = c.db.exec_params("INSERT OR REPLACE INTO meta(key,value) VALUES('recent.v1',?)", [bsqlite.OwnedVal.text(std.json.encode(history))])?
+        }
+        let reply = PickReply { req: q.req, count: history.ids.len() }
+        if !q.visible { return reply }
+        let seed: Option<Tags> = .None
+        let recent: Vec<Tags> = []
+        let start = if history.ids.len() > 5 { history.ids.len() - 5 } else { 0u64 }
+        for i in start..history.ids.len() + 1 {
+            let id = if i == history.ids.len() { q.seed } else { history.ids[i] }
+            if id == 0 { continue }
+            let found = track_page(mut c, "WHERE id = ?", [.Int(id.to_i64())], 0, 1)?
+            if found.rows.is_empty() { continue }
+            let tags = tags_for(found.rows[0])
+            if id == q.seed { seed = .Some(tags) } else { recent.push(tags) }
+        }
+        let cursor = 0u64
+        loop {
+            let batch = c.track_rows("SELECT id,path,title,artist,album_artist,album,genre,year,label,composer,format,folder,duration_ms FROM tracks WHERE id > ? ORDER BY id LIMIT 256", [.Int(cursor.to_i64())])?
+            let size = batch.len()
+            for row in move batch {
+                cursor = row.id
+                if cursor != q.seed {
+                    consider(mut reply.rows, move row, seed, recent, history.ids.contains(cursor))
+                }
+            }
+            if size < 256 { break }
+        }
+        reply
+    } catch { e => bad }
+}
+
+test "recommendations use the current track, ignore blanks and keep a stable top eight" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        c.put_track(TrackInput { path: "seed", artist: "A", album: "One", genre: "Jazz", composer: "C" })?
+        c.put_track(TrackInput { path: "album", artist: "a", album: "One" })?
+        c.put_track(TrackInput { path: "genre", genre: " jazz " })?
+        c.put_track(TrackInput { path: "composer", composer: "C" })?
+        for i in 0u64..9 { c.put_track(TrackInput { path: "other$i" })? }
+        let reply = c.recommend(PickRequest { req: 2, seed: 1 })
+        assert !reply.failed && reply.rows.len() == 8
+        assert reply.rows[0].reason is .Album && reply.rows[0].track.path == "album"
+        assert reply.rows[1].reason is .Composer && reply.rows[2].reason is .Genre
+        assert reply.rows[3].reason is .Discover && reply.rows[3].track.path == "other8"
+        for row in reply.rows { assert row.track.id != 1 }
+        let cold = c.recommend(PickRequest { req: 3 })
+        assert cold.rows[0].track.id == 13 && cold.rows[7].track.id == 6
+    }
+}
+
+test "local history survives reopening, favors related tracks and can be cleared" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.open("/picks")?
+        try {
+            c.add_track("A","Test","","a")?
+            c.add_track("B","Test","","b")?
+            c.add_track("C","Other","","c")?
+        } catch { e => { c.close(); fail e } }
+        let saved = c.recommend(PickRequest { req: 1, finished: Vec.filled(22,1), visible: false })
+        c.close()
+        assert !saved.failed && saved.count == 20 && saved.rows.is_empty()
+        let again = Catalog.open("/picks")?
+        defer again.close()
+        let hot = again.recommend(PickRequest { req: 2 })
+        assert hot.count == 20 && hot.rows[0].track.title == "B" && hot.rows[0].reason is .History
+        let reset = again.recommend(PickRequest { req: 3, clear: true })
+        assert reset.count == 0 && reset.rows[0].track.title == "C"
+        assert again.recommend(PickRequest { req: 4 }).count == 0
+    }
+}
+
+test "a match beyond the first batch outranks newer unrelated tracks" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        let input: Vec<TrackInput> = []
+        for i in 0u64..270 {
+            input.push(TrackInput { path: "track-$i" })
+        }
+        let _ = c.add_scanned(move input)?
+        c.put_track(TrackInput { path: "track-0", artist: "Artist" })?
+        c.put_track(TrackInput { path: "track-260", artist: "Artist" })?
+        let picks = c.recommend(PickRequest { req: 1, seed: 1 })
+        assert !picks.failed && picks.rows.len() == 8
+        assert picks.rows[0].track.path == "track-260" && picks.rows[0].reason is .Artist
+        assert picks.rows[1].track.path == "track-269"
+    }
+}
+
+test "only current end events record history and only explicit picks replace playback" {
+    let s = State {}
+    s.browse.rows = [.Track(TrackRow { id: 7 }), .Track(TrackRow { id: 9 })]
+    s.play_row(0)
+    s.hear(.PlayerEnded { ticket: 0 })
+    assert s.picks.finished.is_empty()
+    s.hear(.PlayerEnded { ticket: 1 })
+    let q = s.pick_request()
+    assert q.finished.len() == 1 && q.finished[0] == 7 && q.seed == 9
+    assert s.picks.finished.is_empty()
+    s.hear(.Picks(PickReply { req: 1, failed: true }))
+    assert s.picks.busy && !s.picks.failed
+    s.hear(.Picks(PickReply { req: q.req, rows: [Pick { track: TrackRow { id: 4, path: "x" }, score: 1, reason: .Discover }] }))
+    assert s.player.is_current(9)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s,.PlayPick(4),mut cmds)
+    assert s.player.is_current(4) && s.player.load_target.path == "x"
+    on(mut s,.ClearHistory,mut cmds)
+    assert s.pick_request().clear
+    assert !s.pick_request().clear
+}

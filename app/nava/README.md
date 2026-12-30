@@ -2,7 +2,9 @@
 
 Nava is an offline-first music player for Windows, written in [Blood](https://blood-lang.org) 0.0.23. It is the rewrite of Bloodify on the same architecture: a pure model with `state` / `on` / `draw`, and threads that talk only through channels.
 
-**Status: playlists.** Click a track in Library or search to snapshot the current page into a queue. Clicking in Playlists queues the entire list, even across pages. Navigating away or editing the list preserves the queue. The English and Persian controls support previous, next, pause, resume, seek and volume. Playback advances automatically until the last queued track. Press Play to replay it or retry a failed track.
+**Status: offline recommendations.** Home shows up to eight tracks and a reason for each. Clicking a suggestion replaces the queue with that one track. Library and search queue the current page; Playlists queues the entire list. Navigating away or editing the list preserves the queue.
+
+`recommender.blood` stores the last 20 track IDs that reached playback end in `meta` under `recent.v1`. Clear listening history on Home resets that record. Suggestions still use the current selection after clearing. The library thread scans the catalog in batches of 256, excludes the selected track and scores artist, album within artist, composer and genre matches. The five latest history entries contribute with increasing weight, and recently played candidates receive a penalty. Higher track IDs win ties, including when there is no history or current selection. No network or audio analysis is involved.
 
 `playlists.blood` stores ordered, unique catalog IDs for manual lists and a local search query for smart lists. Enter a unique name and optionally a query such as `artist:parisa` when creating a list. Smart results refresh on opening the list. Manual lists accept the current player track and support moving tracks up and removing them. To rename a selected list, type its new name and click Rename.
 

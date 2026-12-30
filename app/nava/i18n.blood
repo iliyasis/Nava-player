@@ -51,12 +51,16 @@ pub enum Key {
     Kicker
     HeroTitle
     HeroBody
-    NextTag
-    ThenTag
-    NextEditsTitle
-    NextEditsBody
-    NextOnlineTitle
-    NextOnlineBody
+    PicksTitle
+    PicksClear
+    PicksEmpty
+    PicksFailed
+    PickArtist
+    PickAlbum
+    PickGenre
+    PickComposer
+    PickHistory
+    PickDiscover
     OfflineFirst
     NoTelemetry
     FootNote
@@ -337,12 +341,16 @@ fn en(k: Key) -> str {
         .Kicker => "LOCAL-FIRST MUSIC PLAYER"
         .HeroTitle => "Your music, on your machine."
         .HeroBody => "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer."
-        .NextTag => "NEXT"
-        .ThenTag => "THEN"
-        .NextEditsTitle => "Local recommendations"
-        .NextEditsBody => "Discover related tracks in your own library while offline."
-        .NextOnlineTitle => "Online, when you ask"
-        .NextOnlineBody => "Optional search, downloads and suggestions that never run on their own."
+        .PicksTitle => "From your library"
+        .PicksClear => "Clear listening history"
+        .PicksEmpty => "Add more tracks through Inbox to see suggestions."
+        .PicksFailed => "Could not update suggestions or listening history."
+        .PickArtist => "Same artist"
+        .PickAlbum => "Same album"
+        .PickGenre => "Same genre"
+        .PickComposer => "Same composer"
+        .PickHistory => "Based on recent plays"
+        .PickDiscover => "Explore your library"
         .OfflineFirst => "Offline first"
         .NoTelemetry => "No telemetry"
         .FootNote => "Catalog is checked when Nava starts; it never blocks the window."
@@ -507,12 +515,16 @@ fn fa(k: Key) -> str {
         .Kicker => "پخش‌کنندهٔ موسیقی آفلاین‌محور"
         .HeroTitle => "موسیقی شما، روی دستگاه شما."
         .HeroBody => "نوا با زبان Blood و همان معماری پنج‌رشته‌ای Bloodify بازنویسی می‌شود: پنجره‌ای که هرگز منتظر نمی‌ماند، رشته‌ای که مالک کاتالوگ است، پخش‌کننده، کارگرها و مصورساز."
-        .NextTag => "بعدی"
-        .ThenTag => "سپس"
-        .NextEditsTitle => "پیشنهادهای محلی"
-        .NextEditsBody => "آهنگ‌های مشابه را در کتابخانهٔ خودتان بدون اینترنت پیدا کنید."
-        .NextOnlineTitle => "آنلاین، وقتی خودت بخواهی"
-        .NextOnlineBody => "جست‌وجو، دانلود و پیشنهاد اختیاری که هرگز خودکار اجرا نمی‌شوند."
+        .PicksTitle => "پیشنهادهایی از کتابخانهٔ شما"
+        .PicksClear => "پاک کردن سابقهٔ شنیدن"
+        .PicksEmpty => "برای دیدن پیشنهادها، از بخش ورودی آهنگ‌های بیشتری اضافه کنید."
+        .PicksFailed => "به‌روزرسانی پیشنهادها یا سابقهٔ شنیدن ممکن نشد."
+        .PickArtist => "از همین هنرمند"
+        .PickAlbum => "از همین آلبوم"
+        .PickGenre => "در همین سبک"
+        .PickComposer => "از همین آهنگساز"
+        .PickHistory => "بر اساس شنیده‌های اخیر"
+        .PickDiscover => "گشت‌وگذار در کتابخانه"
         .OfflineFirst => "اول آفلاین"
         .NoTelemetry => "بدون ردیابی"
         .FootNote => "کاتالوگ هنگام شروع نوا بررسی می‌شود؛ هرگز پنجره را متوقف نمی‌کند."
@@ -656,8 +668,9 @@ test "every key has text in both languages" {
         Key.NoteHome, Key.NoteLibrary, Key.NotePlaylists, Key.NoteInbox, Key.NoteDownloads, Key.NoteSettings,
         Key.NotBuiltYet, Key.GateTitle, Key.GateSub, Key.Checking, Key.Ready, Key.NeedsAttention, Key.GateWait,
         Key.FactEngine, Key.FactFts, Key.FactTrack, Key.FactResult, Key.FtsWorking, Key.FtsMissing, Key.DetailReady,
-        Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.NextTag, Key.ThenTag,
-        Key.NextEditsTitle, Key.NextEditsBody, Key.NextOnlineTitle, Key.NextOnlineBody,
+        Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.PicksTitle, Key.PicksClear,
+        Key.PicksEmpty, Key.PicksFailed, Key.PickArtist, Key.PickAlbum, Key.PickGenre,
+        Key.PickComposer, Key.PickHistory, Key.PickDiscover,
         Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
         Key.FacetTracks, Key.FacetAlbums, Key.FacetArtists, Key.FacetAlbumArtists, Key.FacetGenres,
         Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,

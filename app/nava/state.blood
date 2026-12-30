@@ -160,6 +160,7 @@ pub struct State {
     pub inbox: InboxState = InboxState {}
     pub player: PlayerState = PlayerState {}
     pub lists: Lists = Lists {}
+    pub picks: Picks = Picks {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -187,6 +188,7 @@ pub fn Page.note_key(p: Page) -> Key {
 /// Moves to a page. Entering Library asks the library thread for the current page again.
 pub fn State.go(mut s: State, p: Page) {
     s.page = p
+    if p == .Home { s.picks.refresh() }
     if p == .Playlists && !s.lists.busy { s.lists.refresh() }
     if p == .Library { s.reload_browse() }
     if p == .Inbox { s.reload_inbox() }
@@ -555,6 +557,13 @@ pub fn State.set_volume(mut s: State, raw: f32) {
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
         .Lists(reply) => s.lists.receive(move reply)
+        .Picks(reply) => {
+            if reply.req != s.picks.req { return }
+            s.picks.busy = false
+            s.picks.failed = reply.failed
+            s.picks.count = reply.count
+            s.picks.rows = reply.rows
+        }
         .Catalog { ok, fts, tracks, sqlite, detail } => {
             s.catalog = CatalogStatus { checked: true, ok, fts, tracks, sqlite, detail }
         }
@@ -628,6 +637,7 @@ pub fn State.hear(mut s: State, move n: News) {
                 s.inbox.notice_detail = if kind == .Approve { action.path.clone() } else { "".clone() }
                 if kind == .Edit { s.inbox.draft_dirty = false }
                 if kind == .Approve || kind == .Reject {
+                    if kind == .Approve && s.page is .Home { s.picks.refresh() }
                     s.inbox.selected = 0
                     s.inbox.draft = ImportFields {}
                     s.inbox.draft_dirty = false
@@ -643,6 +653,7 @@ pub fn State.hear(mut s: State, move n: News) {
             s.player.loading = false
             s.player.error = ""
             if duration_ms > 0 { s.player.duration_ms = duration_ms }
+            if s.page is .Home { s.picks.refresh() }
         }
         .PlayerPosition { ticket, position_ms } => {
             if ticket != s.player.ticket || !s.player.has { return }
@@ -653,6 +664,11 @@ pub fn State.hear(mut s: State, move n: News) {
         }
         .PlayerEnded { ticket } => {
             if ticket != s.player.ticket || !s.player.has { return }
+            if s.picks.last_ticket != ticket {
+                s.picks.last_ticket = ticket
+                s.picks.finished.push(s.player.queue[s.player.index].id)
+                s.picks.refresh()
+            }
             s.player.loading = false
             s.player.playing = false
             s.player.error = ""
@@ -667,6 +683,7 @@ pub fn State.hear(mut s: State, move n: News) {
             s.player.loading = false
             s.player.playing = false
             s.player.error = code.clone()
+            if s.page is .Home { s.picks.refresh() }
         }
     }
 }
