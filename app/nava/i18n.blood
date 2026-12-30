@@ -53,16 +53,96 @@ pub enum Key {
     HeroBody
     NextTag
     ThenTag
-    NextCatalogTitle
-    NextCatalogBody
     NextEditsTitle
     NextEditsBody
+    NextSearchTitle
+    NextSearchBody
     OfflineFirst
     NoTelemetry
     FootNote
     Quit
     LangTitle
     LangNote
+    FacetTracks
+    FacetAlbums
+    FacetArtists
+    FacetAlbumArtists
+    FacetGenres
+    FacetYears
+    FacetLabels
+    FacetComposers
+    FacetFormats
+    FacetFolders
+    LibEmptyTitle
+    LibEmptyNote
+    LibLoading
+    LibError
+    LibPrev
+    LibNext
+    LibBack
+    LibUnknown
+    LibOf
+}
+
+/// The label a facet shows in the Library rail and header.
+pub fn Facet.key(f: Facet) -> Key {
+    match f {
+        .Tracks => .FacetTracks
+        .Albums => .FacetAlbums
+        .Artists => .FacetArtists
+        .AlbumArtists => .FacetAlbumArtists
+        .Genres => .FacetGenres
+        .Years => .FacetYears
+        .Labels => .FacetLabels
+        .Composers => .FacetComposers
+        .Formats => .FacetFormats
+        .Folders => .FacetFolders
+    }
+}
+
+/// "1 track" / "2 tracks" / Persian equivalent, in logical order.
+pub fn track_count_text(l: Lang, n: u64) -> str {
+    facet_count_text(l, .Tracks, n)
+}
+
+/// How many groups or tracks a facet page holds, in logical order: "1 album", "3 albums",
+/// "2 آهنگ".
+pub fn facet_count_text(l: Lang, f: Facet, n: u64) -> str {
+    match l {
+        .En => {
+            if n == 1 {
+                match f {
+                    .Tracks => "1 track"
+                    .Albums => "1 album"
+                    .Artists => "1 artist"
+                    .AlbumArtists => "1 album artist"
+                    .Genres => "1 genre"
+                    .Years => "1 year"
+                    .Labels => "1 label"
+                    .Composers => "1 composer"
+                    .Formats => "1 format"
+                    .Folders => "1 folder"
+                }
+            } else {
+                "${n} ${std.text.lower(Lang.text(l, f.key()))}"
+            }
+        }
+        .Fa => {
+            let word = match f {
+                .Tracks => "آهنگ"
+                .Albums => "آلبوم"
+                .Artists => "هنرمند"
+                .AlbumArtists => "هنرمند آلبوم"
+                .Genres => "سبک"
+                .Years => "سال"
+                .Labels => "ناشر"
+                .Composers => "آهنگساز"
+                .Formats => "قالب"
+                .Folders => "پوشه"
+            }
+            "${n} ${word}"
+        }
+    }
 }
 
 pub fn Lang.code(l: Lang) -> str {
@@ -136,7 +216,7 @@ fn en(k: Key) -> str {
         .PageDownloads => "Downloads"
         .PageSettings => "Settings"
         .NoteHome => "Your music, on your machine. No account, no telemetry, no network required."
-        .NoteLibrary => "Artists, albums, genres, years, labels, composers, formats and folders will be browsed from the local catalog."
+        .NoteLibrary => "Browse tracks, albums, artists, genres, years, labels, composers, formats and folders from the local catalog."
         .NotePlaylists => "Hand-built and rule-based playlists, with edits that show at once and can be undone."
         .NoteInbox => "Files and folders dropped here are identified, checked for doubt, and only then filed."
         .NoteDownloads => "Optional searches and downloads from sources you choose. Nothing is fetched automatically."
@@ -160,16 +240,35 @@ fn en(k: Key) -> str {
         .HeroBody => "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer."
         .NextTag => "NEXT"
         .ThenTag => "THEN"
-        .NextCatalogTitle => "Catalog and browsing"
-        .NextCatalogBody => "Tracks, albums, artists, genres, labels, folders and formats, served in pages from the library thread."
         .NextEditsTitle => "Playlists and edits"
         .NextEditsBody => "Hand-built playlists, edits that show at once, and undo and redo."
+        .NextSearchTitle => "Local search"
+        .NextSearchBody => "Find tracks, albums and artists across the local catalog, without a network."
         .OfflineFirst => "Offline first"
         .NoTelemetry => "No telemetry"
         .FootNote => "Catalog is checked when Nava starts; it never blocks the window."
         .Quit => "Quit"
         .LangTitle => "Language"
         .LangNote => "Choose the language of the interface. Persian uses a right-to-left layout."
+        .FacetTracks => "Tracks"
+        .FacetAlbums => "Albums"
+        .FacetArtists => "Artists"
+        .FacetAlbumArtists => "Album artists"
+        .FacetGenres => "Genres"
+        .FacetYears => "Years"
+        .FacetLabels => "Labels"
+        .FacetComposers => "Composers"
+        .FacetFormats => "Formats"
+        .FacetFolders => "Folders"
+        .LibEmptyTitle => "No tracks yet"
+        .LibEmptyNote => "The local catalog is empty. Tracks appear here after they are imported."
+        .LibLoading => "Reading the catalog..."
+        .LibError => "The catalog could not be read."
+        .LibPrev => "Previous"
+        .LibNext => "Next"
+        .LibBack => "Back"
+        .LibUnknown => "Unknown"
+        .LibOf => "of"
     }
 }
 
@@ -188,7 +287,7 @@ fn fa(k: Key) -> str {
         .PageDownloads => "دانلودها"
         .PageSettings => "تنظیمات"
         .NoteHome => "موسیقی‌ات، روی دستگاه خودت. بدون حساب کاربری، بدون ردیابی، بدون نیاز به شبکه."
-        .NoteLibrary => "هنرمندان، آلبوم‌ها، سبک‌ها، سال‌ها، ناشران، آهنگسازان، قالب‌ها و پوشه‌ها از کاتالوگ محلی مرور می‌شوند."
+        .NoteLibrary => "آهنگ‌ها، آلبوم‌ها، هنرمندان، سبک‌ها، سال‌ها، ناشران، آهنگسازان، قالب‌ها و پوشه‌ها را از کاتالوگ محلی مرور کنید."
         .NotePlaylists => "پلی‌لیست‌های دست‌ساز و قاعده‌محور، با ویرایش‌های فوری و قابل بازگشت."
         .NoteInbox => "فایل‌ها و پوشه‌هایی که اینجا رها شوند شناسایی، بررسی و تنها در صورت اطمینان بایگانی می‌شوند."
         .NoteDownloads => "جست‌وجو و دانلود اختیاری از منابع انتخابی شما. هیچ چیزی خودکار دریافت نمی‌شود."
@@ -212,16 +311,35 @@ fn fa(k: Key) -> str {
         .HeroBody => "نوا با زبان Blood و همان معماری پنج‌رشته‌ای Bloodify بازنویسی می‌شود: پنجره‌ای که هرگز منتظر نمی‌ماند، رشته‌ای که مالک کاتالوگ است، پخش‌کننده، کارگرها و مصورساز."
         .NextTag => "بعدی"
         .ThenTag => "سپس"
-        .NextCatalogTitle => "کاتالوگ و مرور"
-        .NextCatalogBody => "آهنگ‌ها، آلبوم‌ها، هنرمندان، سبک‌ها، ناشران، پوشه‌ها و قالب‌ها، صفحه‌به‌صفحه از رشتهٔ کتابخانه."
         .NextEditsTitle => "پلی‌لیست‌ها و ویرایش‌ها"
         .NextEditsBody => "پلی‌لیست‌های دست‌ساز، ویرایش‌های فوری و بازگشت و ازنو."
+        .NextSearchTitle => "جست‌وجوی محلی"
+        .NextSearchBody => "آهنگ‌ها، آلبوم‌ها و هنرمندان را بدون شبکه در کاتالوگ محلی پیدا کنید."
         .OfflineFirst => "اول آفلاین"
         .NoTelemetry => "بدون ردیابی"
         .FootNote => "کاتالوگ هنگام شروع نوا بررسی می‌شود؛ هرگز پنجره را متوقف نمی‌کند."
         .Quit => "خروج"
         .LangTitle => "زبان"
         .LangNote => "زبان رابط کاربری را انتخاب کنید. فارسی با چیدمان راست‌به‌چپ نمایش داده می‌شود."
+        .FacetTracks => "آهنگ‌ها"
+        .FacetAlbums => "آلبوم‌ها"
+        .FacetArtists => "هنرمندان"
+        .FacetAlbumArtists => "هنرمندان آلبوم"
+        .FacetGenres => "سبک‌ها"
+        .FacetYears => "سال‌ها"
+        .FacetLabels => "ناشران"
+        .FacetComposers => "آهنگسازان"
+        .FacetFormats => "قالب‌ها"
+        .FacetFolders => "پوشه‌ها"
+        .LibEmptyTitle => "هنوز آهنگی نیست"
+        .LibEmptyNote => "کاتالوگ محلی خالی است. آهنگ‌ها پس از افزوده‌شدن اینجا نمایش داده می‌شوند."
+        .LibLoading => "در حال خواندن کاتالوگ..."
+        .LibError => "خواندن کاتالوگ ممکن نشد."
+        .LibPrev => "قبلی"
+        .LibNext => "بعدی"
+        .LibBack => "بازگشت"
+        .LibUnknown => "نامشخص"
+        .LibOf => "از"
     }
 }
 
@@ -242,14 +360,34 @@ test "every key has text in both languages" {
         Key.NotBuiltYet, Key.GateTitle, Key.GateSub, Key.Checking, Key.Ready, Key.NeedsAttention, Key.GateWait,
         Key.FactEngine, Key.FactFts, Key.FactTrack, Key.FactResult, Key.FtsWorking, Key.FtsMissing, Key.DetailReady,
         Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.NextTag, Key.ThenTag,
-        Key.NextCatalogTitle, Key.NextCatalogBody, Key.NextEditsTitle, Key.NextEditsBody,
+        Key.NextEditsTitle, Key.NextEditsBody, Key.NextSearchTitle, Key.NextSearchBody,
         Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
+        Key.FacetTracks, Key.FacetAlbums, Key.FacetArtists, Key.FacetAlbumArtists, Key.FacetGenres,
+        Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,
+        Key.LibEmptyTitle, Key.LibEmptyNote, Key.LibLoading, Key.LibError,
+        Key.LibPrev, Key.LibNext, Key.LibBack, Key.LibUnknown, Key.LibOf,
     ] {
         assert !Lang.En.text(k).is_empty()
         assert !Lang.Fa.text(k).is_empty()
     }
     assert Lang.En.text(.BrandMain) == "Nava"
     assert Lang.Fa.text(.BrandMain) == "نوا"
+}
+
+test "facet count text has singular and plural English and Persian forms" {
+    assert facet_count_text(.En, .Tracks, 1) == "1 track"
+    assert facet_count_text(.En, .Tracks, 4) == "4 tracks"
+    assert facet_count_text(.En, .Albums, 1) == "1 album"
+    assert facet_count_text(.En, .Albums, 3) == "3 albums"
+    assert facet_count_text(.En, .AlbumArtists, 1) == "1 album artist"
+    assert facet_count_text(.En, .Folders, 2) == "2 folders"
+    assert facet_count_text(.Fa, .Tracks, 4) == "4 آهنگ"
+    assert facet_count_text(.Fa, .Albums, 3) == "3 آلبوم"
+    assert track_count_text(.Fa, 4) == "4 آهنگ"
+    for f in FACETS {
+        assert !facet_count_text(.En, f, 2).is_empty()
+        assert !facet_count_text(.Fa, f, 2).is_empty()
+    }
 }
 
 test "direction and language codes follow the language" {

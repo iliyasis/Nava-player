@@ -7,6 +7,13 @@ namespace nava
 pub enum Msg {
     Go(Page)
     SetLang(Lang)
+    /// Show a facet of the local catalog at its first page.
+    OpenFacet(Facet)
+    /// Open the group at this row of the current group page.
+    OpenGroup(u64)
+    BackToGroups
+    BrowsePrev
+    BrowseNext
     /// The loop's heartbeat; lets the window pick up news from other threads.
     Beat
     Quit
@@ -16,6 +23,11 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
         .Go(p) => s.go(p)
         .SetLang(l) => s.set_lang(l)
+        .OpenFacet(f) => s.open_facet(f)
+        .OpenGroup(ix) => s.open_group_row(ix)
+        .BackToGroups => s.close_group()
+        .BrowsePrev => s.step_browse(-1)
+        .BrowseNext => s.step_browse(1)
         .Beat => {}
         .Quit => cmds.quit()
     }
@@ -32,4 +44,15 @@ test "on is pure: navigation, language and quit need no outside world" {
     assert s.lang is .Fa
     on(mut s, .SetLang(.En), mut c)
     assert s.lang is .En
+}
+
+test "on drives the library view through pure state changes" {
+    let s = State {}
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, .Go(.Library), mut c)
+    assert s.page is .Library && s.browse.req == 1 && s.browse.loading
+    on(mut s, .OpenFacet(.Albums), mut c)
+    assert s.browse.facet is .Albums && s.browse.req == 2 && s.browse.loading
+    on(mut s, .OpenFacet(.Tracks), mut c)
+    assert s.browse.facet is .Tracks && s.browse.req == 3
 }
