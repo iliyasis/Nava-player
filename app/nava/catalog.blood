@@ -115,18 +115,33 @@ priv fn found_count(rows: bsqlite.RowSet) -> u64 {
     0
 }
 
-/// A page of tracks for the window. The window keeps only the rows it shows.
-pub struct TrackRow {
-    pub id: u64 = 0
+/// The fields a new track brings to the catalog. Later import fills these from tags; tests and
+/// tools fill them directly.
+pub struct TrackInput {
+    pub path: str = ""
     pub title: str = ""
     pub artist: str = ""
-    pub album: str = ""
     pub album_artist: str = ""
+    pub album: str = ""
     pub genre: str = ""
     pub year: u64 = 0
+    pub label: str = ""
+    pub composer: str = ""
     pub format: str = ""
+    pub folder: str = ""
     pub duration_ms: u64 = 0
-    pub path: str = ""
+}
+
+/// One page of groups plus the whole count for the facet.
+pub struct GroupSlice {
+    pub total: u64 = 0
+    pub rows: Vec<GroupRow> = []
+}
+
+/// One page of tracks plus the whole count for the query.
+pub struct TrackSlice {
+    pub total: u64 = 0
+    pub rows: Vec<TrackRow> = []
 }
 
 /// What the library thread keeps open for its whole life.
@@ -138,6 +153,14 @@ pub struct Catalog {
 pub fn Catalog.open(dir: str) -> Catalog needs { std.sys.Fs } fails { bsqlite.Error } {
     std.sys.Fs.make_dir_all(dir) ?? {}
     let db = bsqlite.Database.open_writer("$dir/catalog.db", "")?
+    let done = try { let _ = db.exec(SCHEMA)?; true }
+    if done is .Err(e) { bsqlite.Database.close(move db); fail e }
+    Catalog { db: move db }
+}
+
+/// An ephemeral in-memory catalog with the same schema, for tests and throwaway work.
+pub fn Catalog.memory() -> Catalog needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_memory([], .Exclusive)?
     let done = try { let _ = db.exec(SCHEMA)?; true }
     if done is .Err(e) { bsqlite.Database.close(move db); fail e }
     Catalog { db: move db }
@@ -158,6 +181,181 @@ pub fn Catalog.add_track(mut c: Catalog, title: str, artist: str, album: str, pa
         "INSERT INTO tracks(path, title, artist, album_artist, album) VALUES(?, ?, ?, ?, ?)",
         [bsqlite.OwnedVal.text(path), bsqlite.OwnedVal.text(title), bsqlite.OwnedVal.text(artist), bsqlite.OwnedVal.text(artist), bsqlite.OwnedVal.text(album)],
     )?
+}
+
+/// Adds or refreshes a track by its path. The FTS triggers follow the upsert.
+pub fn Catalog.put_track(mut c: Catalog, t: TrackInput) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = c.db.exec_params(
+        "INSERT INTO tracks(path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET title=excluded.title, artist=excluded.artist, album_artist=excluded.album_artist, album=excluded.album, genre=excluded.genre, year=excluded.year, label=excluded.label, composer=excluded.composer, format=excluded.format, folder=excluded.folder, duration_ms=excluded.duration_ms",
+        [
+            bsqlite.OwnedVal.text(t.path), bsqlite.OwnedVal.text(t.title), bsqlite.OwnedVal.text(t.artist),
+            bsqlite.OwnedVal.text(t.album_artist), bsqlite.OwnedVal.text(t.album), bsqlite.OwnedVal.text(t.genre),
+            .Int(t.year.to_i64()), bsqlite.OwnedVal.text(t.label), bsqlite.OwnedVal.text(t.composer),
+            bsqlite.OwnedVal.text(t.format), bsqlite.OwnedVal.text(t.folder), .Int(t.duration_ms.to_i64()),
+        ],
+    )?
+}
+
+/// Lists one page of groups for a facet, alphabetically (years newest first). `Tracks` has no
+/// groups and returns an empty slice.
+pub fn Catalog.groups(mut c: Catalog, facet: Facet, offset: u64, limit: u64) -> GroupSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    match facet {
+        .Tracks => GroupSlice {},
+        .Albums => grouped_two(mut c, "album", "album_artist", offset, limit)?,
+        .Years => grouped_years(mut c, offset, limit)?,
+        .Artists => grouped_one(mut c, "artist", offset, limit)?,
+        .AlbumArtists => grouped_one(mut c, "album_artist", offset, limit)?,
+        .Genres => grouped_one(mut c, "genre", offset, limit)?,
+        .Labels => grouped_one(mut c, "label", offset, limit)?,
+        .Composers => grouped_one(mut c, "composer", offset, limit)?,
+        .Formats => grouped_one(mut c, "format", offset, limit)?,
+        .Folders => grouped_one(mut c, "folder", offset, limit)?,
+    }
+}
+
+priv fn grouped_one(mut c: Catalog, field: str, offset: u64, limit: u64) -> GroupSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    let total = found_count(c.db.query("SELECT count(*) FROM (SELECT 1 FROM tracks GROUP BY ${field})")?)
+    let rows = c.db.query("SELECT ${field}, count(*) FROM tracks GROUP BY ${field} ORDER BY ${field} COLLATE NOCASE LIMIT ${limit} OFFSET ${offset}")?
+    let out: Vec<GroupRow> = []
+    for row in rows.rows {
+        let name = match row.vals[0].as_str() { .Some(v) => v.clone(), .None => "" }
+        let count = if row.vals[1].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        out.push(GroupRow { name, detail: "", count })
+    }
+    GroupSlice { total, rows: out }
+}
+
+priv fn grouped_two(mut c: Catalog, first: str, second: str, offset: u64, limit: u64) -> GroupSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    let total = found_count(c.db.query("SELECT count(*) FROM (SELECT 1 FROM tracks GROUP BY ${first}, ${second})")?)
+    let rows = c.db.query("SELECT ${first}, ${second}, count(*) FROM tracks GROUP BY ${first}, ${second} ORDER BY ${first} COLLATE NOCASE, ${second} COLLATE NOCASE LIMIT ${limit} OFFSET ${offset}")?
+    let out: Vec<GroupRow> = []
+    for row in rows.rows {
+        let name = match row.vals[0].as_str() { .Some(v) => v.clone(), .None => "" }
+        let detail = match row.vals[1].as_str() { .Some(v) => v.clone(), .None => "" }
+        let count = if row.vals[2].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        out.push(GroupRow { name, detail, count })
+    }
+    GroupSlice { total, rows: out }
+}
+
+priv fn grouped_years(mut c: Catalog, offset: u64, limit: u64) -> GroupSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    let year_expr = "CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE '' END"
+    let total = found_count(c.db.query("SELECT count(*) FROM (SELECT 1 FROM tracks GROUP BY ${year_expr})")?)
+    let rows = c.db.query("SELECT ${year_expr}, count(*) FROM tracks GROUP BY ${year_expr} ORDER BY CASE WHEN MAX(year) > 0 THEN MAX(year) ELSE -1 END DESC LIMIT ${limit} OFFSET ${offset}")?
+    let out: Vec<GroupRow> = []
+    for row in rows.rows {
+        let name = match row.vals[0].as_str() { .Some(v) => v.clone(), .None => "" }
+        let count = if row.vals[1].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        out.push(GroupRow { name, detail: "", count })
+    }
+    GroupSlice { total, rows: out }
+}
+
+/// Lists one page of tracks: all tracks when `group` is empty, or the tracks inside a group.
+/// `detail` carries the album artist for the `Albums` facet.
+pub fn Catalog.tracks(mut c: Catalog, facet: Facet, group: str, detail: str, offset: u64, limit: u64) -> TrackSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    match facet {
+        .Tracks => track_page(mut c, "", [], offset, limit)?,
+        .Albums => track_page(mut c, "WHERE album = ? AND album_artist = ?", [bsqlite.OwnedVal.text(group), bsqlite.OwnedVal.text(detail)], offset, limit)?,
+        .Artists => track_page(mut c, "WHERE artist = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .AlbumArtists => track_page(mut c, "WHERE album_artist = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .Genres => track_page(mut c, "WHERE genre = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .Years => track_page(mut c, "WHERE CASE WHEN year > 0 THEN CAST(year AS TEXT) ELSE '' END = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .Labels => track_page(mut c, "WHERE label = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .Composers => track_page(mut c, "WHERE composer = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .Formats => track_page(mut c, "WHERE format = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+        .Folders => track_page(mut c, "WHERE folder = ?", [bsqlite.OwnedVal.text(group)], offset, limit)?,
+    }
+}
+
+priv fn track_page(mut c: Catalog, where_clause: str, params: [bsqlite.OwnedVal], offset: u64, limit: u64) -> TrackSlice needs { std.sys.Fs } fails { bsqlite.Error } {
+    let total = found_count(c.db.query_params("SELECT count(*) FROM tracks ${where_clause}", params)?)
+    let sql = "SELECT id, path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms FROM tracks ${where_clause} ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, album COLLATE NOCASE, id LIMIT ${limit} OFFSET ${offset}"
+    let rows = c.db.query_params(sql, params)?
+    let out: Vec<TrackRow> = []
+    for row in rows.rows {
+        let id = if row.vals[0].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        let path = match row.vals[1].as_str() { .Some(v) => v.clone(), .None => "" }
+        let title = match row.vals[2].as_str() { .Some(v) => v.clone(), .None => "" }
+        let artist = match row.vals[3].as_str() { .Some(v) => v.clone(), .None => "" }
+        let album_artist = match row.vals[4].as_str() { .Some(v) => v.clone(), .None => "" }
+        let album = match row.vals[5].as_str() { .Some(v) => v.clone(), .None => "" }
+        let genre = match row.vals[6].as_str() { .Some(v) => v.clone(), .None => "" }
+        let year = if row.vals[7].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        let label = match row.vals[8].as_str() { .Some(v) => v.clone(), .None => "" }
+        let composer = match row.vals[9].as_str() { .Some(v) => v.clone(), .None => "" }
+        let format = match row.vals[10].as_str() { .Some(v) => v.clone(), .None => "" }
+        let folder = match row.vals[11].as_str() { .Some(v) => v.clone(), .None => "" }
+        let duration_ms = if row.vals[12].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
+        out.push(TrackRow { id, path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms })
+    }
+    TrackSlice { total, rows: out }
+}
+
+/// Answers one library page request. Groups are listed without `in_group` (except for `Tracks`,
+/// which always lists tracks); tracks are listed inside the named group otherwise. Failures are
+/// reported on the page instead of failing the library thread.
+pub fn Catalog.browse(mut c: Catalog, req: BrowseRequest) -> BrowsePage needs { std.sys.Fs } {
+    let limit = if req.limit == 0 || req.limit > 200 { 25 } else { req.limit }
+    let out = BrowsePage {
+        req: req.req,
+        facet: req.facet,
+        in_group: req.in_group,
+        group: req.group.clone(),
+        detail: req.detail.clone(),
+        offset: req.offset,
+    }
+    if req.facet == .Tracks || req.in_group {
+        let got = try {
+            if req.facet == .Tracks {
+                c.tracks(.Tracks, "", "", req.offset, limit)?
+            } else {
+                c.tracks(req.facet, req.group, req.detail, req.offset, limit)?
+            }
+        } catch { e => {
+            out.error = "catalog: ${e}"
+            return out
+        } }
+        out.total = got.total
+        let rows: Vec<BrowseRow> = Vec.with_capacity(got.rows.len())
+        for row in move got.rows { rows.push(.Track(row)) }
+        out.rows = rows
+    } else {
+        let got = try { c.groups(req.facet, req.offset, limit)? } catch { e => {
+            out.error = "catalog: ${e}"
+            return out
+        } }
+        out.total = got.total
+        let rows: Vec<BrowseRow> = Vec.with_capacity(got.rows.len())
+        for row in move got.rows { rows.push(.Group(row)) }
+        out.rows = rows
+    }
+    out
+}
+
+/// Adds the minimal path-derived rows a folder scan found, leaving paths already in the catalog
+/// untouched so a later scan never overwrites richer tags. Answers `(added, total)`.
+pub fn Catalog.add_scanned(mut c: Catalog, move tracks: Vec<TrackInput>) -> (u64, u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let before = c.track_count()?
+    let _ = try {
+        let _ = c.db.exec("BEGIN")?
+        for t in move tracks {
+            let _ = c.db.exec_params(
+                "INSERT INTO tracks(path, title, format, folder) VALUES(?, ?, ?, ?) ON CONFLICT(path) DO NOTHING",
+                [
+                    bsqlite.OwnedVal.text(t.path), bsqlite.OwnedVal.text(t.title),
+                    bsqlite.OwnedVal.text(t.format), bsqlite.OwnedVal.text(t.folder),
+                ],
+            )?
+        }
+        let _ = c.db.exec("COMMIT")?
+        true
+    } catch { e => {
+        let _ = try { let _ = c.db.exec("ROLLBACK")?; true } catch { _ => false }
+        fail e
+    } }
+    let after = c.track_count()?
+    (after - before, after)
 }
 
 /// Full-text search over the catalog. Returns matching track ids, best matches first.
@@ -194,6 +392,101 @@ test "catalog writes, searches through FTS5 triggers, updates and deletes" {
         let _ = c.db.exec("DELETE FROM tracks WHERE id = 2")?
         assert c.track_count()? == 1
         assert c.search("barf", 10)?.is_empty()
+    }
+}
+
+test "catalog browses groups and tracks with filters, counts and paging" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_memory([], .Exclusive)?
+        let c = Catalog { db: move db }
+        defer Catalog.close(move c)
+        let _ = c.db.exec(SCHEMA)?
+        let _ = c.db.exec("BEGIN")?
+        c.put_track(TrackInput { path: "/m/a.flac", title: "Barf", artist: "Kourosh", album_artist: "Kourosh", album: "Winter", genre: "Pop", year: 2020, label: "Nava", composer: "Yade", format: "flac", folder: "/m", duration_ms: 245_000 })?
+        c.put_track(TrackInput { path: "/m/b.flac", title: "Nava", artist: "Parisa", album_artist: "Parisa", album: "Start", genre: "Pop", year: 2024, label: "Nava", composer: "Parisa", format: "flac", folder: "/m", duration_ms: 180_000 })?
+        c.put_track(TrackInput { path: "/m/c.mp3", title: "Dawn", artist: "Parisa", album_artist: "Various", album: "Start", genre: "Jazz", year: 2024, label: "", composer: "", format: "mp3", folder: "/m/sub", duration_ms: 61_000 })?
+        c.put_track(TrackInput { path: "/m/d.ogg", title: "Quiet", artist: "", album_artist: "", album: "", genre: "", year: 0, label: "", composer: "", format: "ogg", folder: "/m", duration_ms: 0 })?
+        let _ = c.db.exec("COMMIT")?
+
+        let all = c.tracks(.Tracks, "", "", 0, 2)?
+        assert all.total == 4 && all.rows.len() == 2
+        assert all.rows[0].title == "Barf" && all.rows[0].duration_ms == 245_000 && all.rows[0].format == "flac"
+        let rest = c.tracks(.Tracks, "", "", 2, 25)?
+        assert rest.total == 4 && rest.rows.len() == 2
+        assert rest.rows[0].title == "Nava" && rest.rows[1].title == "Quiet"
+
+        let albums = c.groups(.Albums, 0, 25)?
+        assert albums.total == 4 && albums.rows.len() == 4
+        assert albums.rows[0].name == "" && albums.rows[0].detail == "" && albums.rows[0].count == 1
+        assert albums.rows[1].name == "Start" && albums.rows[1].detail == "Parisa" && albums.rows[1].count == 1
+        assert albums.rows[2].name == "Start" && albums.rows[2].detail == "Various" && albums.rows[2].count == 1
+        assert albums.rows[3].name == "Winter" && albums.rows[3].detail == "Kourosh" && albums.rows[3].count == 1
+        let in_album = c.tracks(.Albums, "Start", "Parisa", 0, 25)?
+        assert in_album.total == 1 && in_album.rows[0].title == "Nava"
+
+        let artists = c.groups(.Artists, 0, 25)?
+        assert artists.total == 3 && artists.rows[0].name == "" && artists.rows[1].name == "Kourosh" && artists.rows[2].name == "Parisa"
+        assert artists.rows[2].count == 2
+        let by_artist = c.tracks(.Artists, "Parisa", "", 0, 25)?
+        assert by_artist.total == 2 && by_artist.rows[0].title == "Dawn" && by_artist.rows[1].title == "Nava"
+        let by_unknown = c.tracks(.Artists, "", "", 0, 25)?
+        assert by_unknown.total == 1 && by_unknown.rows[0].title == "Quiet"
+
+        let album_artists = c.groups(.AlbumArtists, 0, 25)?
+        assert album_artists.total == 4
+        let genres = c.groups(.Genres, 0, 25)?
+        assert genres.total == 3 && genres.rows[0].name == "" && genres.rows[1].name == "Jazz" && genres.rows[2].name == "Pop"
+        assert genres.rows[2].count == 2
+        let jazz = c.tracks(.Genres, "Jazz", "", 0, 25)?
+        assert jazz.total == 1 && jazz.rows[0].title == "Dawn"
+
+        let years = c.groups(.Years, 0, 25)?
+        assert years.total == 3 && years.rows[0].name == "2024" && years.rows[0].count == 2 && years.rows[1].name == "2020"
+        assert years.rows[2].name == "" && years.rows[2].count == 1
+        let y2024 = c.tracks(.Years, "2024", "", 0, 25)?
+        assert y2024.total == 2 && y2024.rows[0].title == "Dawn" && y2024.rows[1].title == "Nava"
+        let y_unknown = c.tracks(.Years, "", "", 0, 25)?
+        assert y_unknown.total == 1 && y_unknown.rows[0].title == "Quiet"
+
+        let labels = c.groups(.Labels, 0, 25)?
+        assert labels.total == 2 && labels.rows[1].count == 2
+        let composers = c.groups(.Composers, 0, 25)?
+        assert composers.total == 3
+        let formats = c.groups(.Formats, 0, 25)?
+        assert formats.total == 3 && formats.rows[0].name == "flac" && formats.rows[0].count == 2
+        let flacs = c.tracks(.Formats, "flac", "", 0, 25)?
+        assert flacs.total == 2
+        let folders = c.groups(.Folders, 0, 25)?
+        assert folders.total == 2 && folders.rows[0].name == "/m" && folders.rows[0].count == 3
+        let sub = c.tracks(.Folders, "/m/sub", "", 0, 25)?
+        assert sub.total == 1 && sub.rows[0].title == "Dawn"
+
+        let album_page = c.groups(.Albums, 1, 1)?
+        assert album_page.total == 4 && album_page.rows.len() == 1 && album_page.rows[0].detail == "Parisa"
+
+        // The browse request chooses groups or tracks, including the unknown group.
+        let groups_page = c.browse(BrowseRequest { req: 7, facet: .Artists, offset: 0, limit: 25 })
+        assert groups_page.req == 7 && groups_page.total == 3 && groups_page.rows.len() == 3
+        assert groups_page.rows[0] is .Group(_)
+        let unknown_page = c.browse(BrowseRequest { req: 8, facet: .Artists, in_group: true, group: "", offset: 0, limit: 25 })
+        assert unknown_page.total == 1 && unknown_page.rows[0] is .Track(_)
+        let tracks_page = c.browse(BrowseRequest { req: 9, facet: .Tracks, offset: 2, limit: 2 })
+        assert tracks_page.total == 4 && tracks_page.rows.len() == 2 && tracks_page.error.is_empty()
+        let zero_page = c.browse(BrowseRequest { req: 10, facet: .Albums, offset: 0, limit: 0 })
+        assert zero_page.rows.len() == 4
+
+        // A second put for the same path updates the row instead of adding one.
+        c.put_track(TrackInput { path: "/m/d.ogg", title: "Quiet II", artist: "Now", album: "Fresh", format: "ogg" })?
+        assert c.track_count()? == 4
+        assert c.search("fresh", 10)?.len() == 1
+        assert c.tracks(.Tracks, "", "", 0, 25)?.rows[3].title == "Quiet II"
+
+        // Scanned rows insert once and never overwrite richer tags.
+        let (added0, total0) = c.add_scanned([TrackInput { path: "/m/e.flac", title: "e", format: "flac", folder: "/m" }])?
+        assert added0 == 1 && total0 == 5
+        let (added1, total1) = c.add_scanned([TrackInput { path: "/m/e.flac", title: "changed", format: "flac", folder: "/m" }])?
+        assert added1 == 0 && total1 == 5
+        assert c.tracks(.Formats, "flac", "", 0, 25)?.rows[1].title == "e"
     }
 }
 

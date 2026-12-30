@@ -5,15 +5,70 @@
 /// player, the visualizer and the worker pools beside the library thread.
 namespace nava
 
-/// The library thread: it alone owns the catalog. For now it runs the catalog gate, reports
-/// what it found, and waits for orders or for the window to close.
+/// The library thread: it alone owns the catalog. It runs the catalog gate, reports what it
+/// found, opens the real catalog, and answers page requests until the window closes.
 fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
-    let p = probe(dir)
-    let _ = news.try_send(.Catalog { ok: p.ok, fts: p.fts, tracks: p.tracks, sqlite: p.sqlite, detail: p.detail })
+    let p = probe(dir.clone())
+    let _ = news.try_send(.Catalog {
+        ok: p.ok,
+        fts: p.fts,
+        tracks: p.tracks,
+        sqlite: p.sqlite.clone(),
+        detail: p.detail.clone(),
+    })
+    if !p.ok || !p.fts {
+        serve_unavailable(inbox, news)
+        return
+    }
+    let opened = try { Catalog.open(dir)? } catch { e => {
+        let _ = news.try_send(.Catalog {
+            ok: false,
+            fts: p.fts,
+            tracks: 0,
+            sqlite: p.sqlite.clone(),
+            detail: "catalog: ${e}",
+        })
+        serve_unavailable(inbox, news)
+        return
+    } }
+    serve_catalog(mut opened, inbox, news)
+    Catalog.close(move opened)
+}
+
+/// Answers page requests from an open catalog. Never fails the thread: a bad query becomes an
+/// error on its page.
+fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
     loop {
         let m = (try inbox.recv()).ok() ?? return
         match move m {
             .Quit => return
+            .Browse(req) => {
+                let page = cat.browse(req)
+                let _ = news.try_send(.Page(move page))
+            }
+        }
+    }
+}
+
+/// When the catalog could not be opened, still answers every browse request with an error page
+/// so the window stops waiting.
+fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) {
+    loop {
+        let m = (try inbox.recv()).ok() ?? return
+        match move m {
+            .Quit => return
+            .Browse(req) => {
+                let page = BrowsePage {
+                    req: req.req,
+                    facet: req.facet,
+                    in_group: req.in_group,
+                    group: req.group.clone(),
+                    detail: req.detail.clone(),
+                    offset: req.offset,
+                    error: "catalog is unavailable".clone(),
+                }
+                let _ = news.try_send(.Page(move page))
+            }
         }
     }
 }
@@ -75,6 +130,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
         let s = State { lang: lang }
         let last_lang = lang
+        let sent_req: u64 = 0
         let open = true
         while open {
             open = r.next(
@@ -93,6 +149,21 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 { _id, s, mut v => draw(mut v, s) },
                 { mut s, move m, mut c => on(mut s, move m, mut c) },
             )
+
+            // A pure state change that bumps `browse.req` becomes one order to the library
+            // thread. Old answers stay harmless: `hear` drops any page but the newest.
+            if s.browse.req != sent_req {
+                let _ = orders.try_send(.Browse(BrowseRequest {
+                    req: s.browse.req,
+                    facet: s.browse.facet,
+                    in_group: s.browse.in_group,
+                    group: s.browse.group.clone(),
+                    detail: s.browse.detail.clone(),
+                    offset: s.browse.offset,
+                    limit: s.browse.limit,
+                }))
+                sent_req = s.browse.req
+            }
 
             // Everything other threads sent since the last turn is applied here, on the
             // window's own thread. Nothing else changes `State`.
@@ -143,6 +214,29 @@ fn lang_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, NativeLocale } {
     0
 }
 
+/// Imports a folder into the catalog with the provisional path-derived scan and prints what
+/// changed. `home` is the data folder; empty means the default.
+fn scan_cli(music_dir: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = data_dir(home)
+    let cat = try { Catalog.open(dir.clone())? } catch { e => {
+        say("nava scan: could not open the catalog: ${e}\n")
+        return 1
+    } }
+    let result = try { scan_into(mut cat, music_dir.clone())? } catch { e => {
+        Catalog.close(move cat)
+        say("nava scan: could not write the catalog: ${e}\n")
+        return 1
+    } }
+    Catalog.close(move cat)
+    say("nava scan: $music_dir\n")
+    say("  catalog: $dir\n")
+    say("  audio files found: ${result.found}\n")
+    say("  added: ${result.added}\n")
+    say("  tracks in catalog: ${result.total}\n")
+    if result.unread > 0 { say("  unread folders: ${result.unread}\n") }
+    if result.found == 0 && result.unread > 0 { 1 } else { 0 }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale } {
         let args = std.os.args()
@@ -154,14 +248,73 @@ pub fn main() -> u8 {
             if args[0] == "--lang" {
                 return lang_cli()
             }
+            if args[0] == "--scan" {
+                if args.len() < 2 {
+                    say("usage: Nava --scan DIR [HOME]\n")
+                    return 2
+                }
+                let home = if args.len() > 2 { args[2].clone() } else { "" }
+                return scan_cli(args[1].clone(), home)
+            }
+            if args[0] == "--home" {
+                if args.len() < 2 {
+                    say("usage: Nava --home DIR\n")
+                    return 2
+                }
+                return run_app(args[1].clone())
+            }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (localization)\n")
+                say("nava 0.1.0-dev (catalog browse)\n")
                 return 0
             }
-            say("usage: Nava [--probe [DIR]] [--lang] [--version]\n")
+            say("usage: Nava [--probe [DIR]] [--lang] [--scan DIR [HOME]] [--home DIR] [--version]\n")
             return 2
         }
         run_app("")
+    }
+}
+
+test "the library thread answers browse requests from the real catalog" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = std.sys.Env.var("TEMP") ?? "."
+        let dir = "$base/nava-thread-browse-test"
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
+        let c = Catalog.open(dir.clone())?
+        let _ = try {
+            c.put_track(TrackInput { path: "/m/a.flac", title: "Barf", artist: "Kourosh", album: "Winter", genre: "Pop", year: 2020, format: "flac", folder: "/m" })?
+            c.put_track(TrackInput { path: "/m/b.mp3", title: "Nava", artist: "Parisa", album: "Start", genre: "Pop", year: 2024, format: "mp3", folder: "/m" })?
+            true
+        } catch { e => {
+            Catalog.close(move c)
+            fail e
+        } }
+        Catalog.close(move c)
+
+        let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move orders)
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        scope {
+            let t = fork { library_thread(dir.clone(), orders, news) }
+            let first = news.recv_timeout(5_000_000_000).ok()
+            assert first is .Some(.Catalog { .. })
+            let _ = orders.try_send(.Browse(BrowseRequest { req: 1, facet: .Artists, offset: 0, limit: 25 }))
+            let got = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Page(page)) = got else { assert false; return }
+            assert page.req == 1 && page.total == 2 && page.rows.len() == 2 && page.error.is_empty()
+            assert page.rows[0] is .Group(_)
+            let _ = orders.try_send(.Browse(BrowseRequest { req: 2, facet: .Artists, in_group: true, group: "Parisa", offset: 0, limit: 25 }))
+            let got2 = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Page(page2)) = got2 else { assert false; return }
+            assert page2.req == 2 && page2.in_group && page2.total == 1 && page2.rows.len() == 1
+            let _ = orders.try_send(.Browse(BrowseRequest { req: 3, facet: .Tracks, offset: 1, limit: 1 }))
+            let got3 = news.recv_timeout(5_000_000_000).ok()
+            let .Some(.Page(page3)) = got3 else { assert false; return }
+            assert page3.req == 3 && page3.total == 2 && page3.rows.len() == 1
+            let _ = orders.try_send(.Quit)
+            let _ = t.join()
+        }
+        let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
     }
 }
 

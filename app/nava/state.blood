@@ -23,11 +23,30 @@ pub struct CatalogStatus {
     pub detail: str = ""
 }
 
+/// The library page's view of the catalog: which facet (and group) is open, which page of it,
+/// and the rows the library thread sent back for the latest request.
+pub struct BrowseState {
+    pub facet: Facet = .Tracks
+    /// True while the page lists tracks inside `group`/`detail` rather than the facet's groups.
+    pub in_group: bool = false
+    pub group: str = ""
+    pub detail: str = ""
+    pub offset: u64 = 0
+    pub limit: u64 = 25
+    /// Bumped for every question, so answers to older questions are ignored.
+    pub req: u64 = 0
+    pub loading: bool = false
+    pub total: u64 = 0
+    pub rows: Vec<BrowseRow> = []
+    pub error: str = ""
+}
+
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
     pub page: Page = .Home
     pub lang: Lang = .En
     pub catalog: CatalogStatus = CatalogStatus {}
+    pub browse: BrowseState = BrowseState {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -52,14 +71,85 @@ pub fn Page.note_key(p: Page) -> Key {
     }
 }
 
-/// Moves to a page. Pure.
+/// Moves to a page. Entering Library asks the library thread for the current page again.
 pub fn State.go(mut s: State, p: Page) {
     s.page = p
+    if p == .Library { s.reload_browse() }
 }
 
 /// Chooses the interface language. Pure; the window's loop saves it.
 pub fn State.set_lang(mut s: State, l: Lang) {
     s.lang = l
+}
+
+/// Queues a fresh answer for the current library view without changing facet, group or offset.
+pub fn State.reload_browse(mut s: State) {
+    s.browse.req += 1
+    s.browse.loading = true
+    s.browse.error = ""
+    s.browse.total = 0
+    s.browse.rows = []
+}
+
+/// Opens a facet at its first page, leaving any selected group.
+pub fn State.open_facet(mut s: State, f: Facet) {
+    s.browse.facet = f
+    s.browse.in_group = false
+    s.browse.group = ""
+    s.browse.detail = ""
+    s.browse.offset = 0
+    s.reload_browse()
+}
+
+/// Opens the group shown at `ix` of the current group page.
+pub fn State.open_group_row(mut s: State, ix: u64) {
+    if s.browse.facet == .Tracks || s.browse.in_group || ix >= s.browse.rows.len() { return }
+    let name = match s.browse.rows[ix] {
+        .Group(g) => g.name.clone()
+        .Track(_) => return
+    }
+    let detail = match s.browse.rows[ix] {
+        .Group(g) => g.detail.clone()
+        .Track(_) => return
+    }
+    s.browse.in_group = true
+    s.browse.group = name
+    s.browse.detail = detail
+    s.browse.offset = 0
+    s.reload_browse()
+}
+
+/// Returns from a group's tracks to the group list, at its first page.
+pub fn State.close_group(mut s: State) {
+    if !s.browse.in_group { return }
+    s.browse.in_group = false
+    s.browse.group = ""
+    s.browse.detail = ""
+    s.browse.offset = 0
+    s.reload_browse()
+}
+
+/// Number of pages in the current library answer.
+pub fn BrowseState.page_count(b: BrowseState) -> u64 {
+    if b.total == 0 || b.limit == 0 { return 0 }
+    (b.total + b.limit - 1) / b.limit
+}
+
+/// Moves one page back (`-1`) or forward (`1`) in the current library view, if that page exists.
+pub fn State.step_browse(mut s: State, dir: i64) {
+    let limit = s.browse.limit
+    if limit == 0 { return }
+    let page = s.browse.offset / limit
+    let pages = s.browse.page_count()
+    let target = if dir < 0 {
+        if page == 0 { return }
+        page - 1
+    } else {
+        if page + 1 >= pages { return }
+        page + 1
+    }
+    s.browse.offset = target * limit
+    s.reload_browse()
 }
 
 /// Takes in news from another thread. Pure.
@@ -68,7 +158,52 @@ pub fn State.hear(mut s: State, move n: News) {
         .Catalog { ok, fts, tracks, sqlite, detail } => {
             s.catalog = CatalogStatus { checked: true, ok, fts, tracks, sqlite, detail }
         }
+        .Page(page) => {
+            if page.req != s.browse.req { return }
+            s.browse.loading = false
+            s.browse.facet = page.facet
+            s.browse.in_group = page.in_group
+            s.browse.group = page.group
+            s.browse.detail = page.detail
+            s.browse.offset = page.offset
+            s.browse.total = page.total
+            s.browse.rows = page.rows
+            s.browse.error = page.error
+        }
     }
+}
+
+test "library navigation opens groups, pages, and ignores stale answers" {
+    let s = State {}
+    s.go(.Library)
+    let first = s.browse.req
+    // Stale answer for an older request is dropped.
+    s.hear(.Page(BrowsePage { req: first - 1, facet: .Tracks, total: 99 }))
+    assert s.browse.total == 0 && s.browse.loading
+    // Current answer fills the page.
+    s.hear(.Page(BrowsePage { req: first, facet: .Artists, total: 3, rows: [.Group(GroupRow { name: "Parisa", count: 2 }), .Group(GroupRow { name: "", count: 1 })] }))
+    assert !s.browse.loading && s.browse.facet is .Artists && s.browse.total == 3
+    assert s.browse.page_count() == 1
+    // Opening the unknown group (empty name) still enters group mode.
+    s.open_group_row(1)
+    assert s.browse.in_group && s.browse.group.is_empty() && s.browse.req == first + 1
+    s.hear(.Page(BrowsePage { req: s.browse.req, facet: .Artists, in_group: true, group: "", total: 1, rows: [.Track(TrackRow { id: 4, title: "Quiet" })] }))
+    assert s.browse.in_group && s.browse.rows.len() == 1
+    s.close_group()
+    assert !s.browse.in_group && s.browse.req == first + 2
+    // Paging clamps at both ends.
+    s.browse.limit = 2
+    s.hear(.Page(BrowsePage { req: s.browse.req, facet: .Tracks, total: 5 }))
+    assert s.browse.page_count() == 3
+    s.step_browse(1)
+    assert s.browse.offset == 2
+    s.step_browse(-1)
+    assert s.browse.offset == 0
+    s.step_browse(-1)
+    assert s.browse.offset == 0
+    s.browse.offset = 4
+    s.step_browse(1)
+    assert s.browse.offset == 4
 }
 
 test "navigation and language change only what they name" {

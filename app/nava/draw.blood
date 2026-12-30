@@ -225,6 +225,191 @@ fn language_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     }
 }
 
+fn lib_label(s: State, raw: str) -> str {
+    if raw.is_empty() { t(s, .LibUnknown) } else { vt(s, raw) }
+}
+
+fn duration_text(ms: u64) -> str {
+    let sec = ms / 1000
+    let m = sec / 60
+    let rem = sec % 60
+    let tail = if rem < 10 { "0${rem}" } else { "${rem}" }
+    "${m}:${tail}"
+}
+
+fn lib_button(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+    v.col(key, ui.Box {
+        w: .Hug,
+        h: .Hug,
+        pad: ui.Insets.xy(12.0, 7.0),
+        style: v.style(ui.Style {
+            bg: .Some(ink(RAISED)),
+            hover_bg: .Some(ink(HOVER)),
+            pressed_bg: .Some(ink(LINE)),
+            radius: 8.0,
+        }),
+    }) { v =>
+        v.on_click(msg)
+        v.text("t", label, v.style(tsf(13.0, TEXT, FACE_MEDIUM)))
+    }
+}
+
+fn facet_tab(mut v: ui.View<Msg>, s: State, f: Facet) {
+    let active = s.browse.facet == f
+    v.col("facet-${f.code()}", ui.Box {
+        w: .Fill,
+        pad: ui.Insets.xy(10.0, 9.0),
+        style: v.style(ui.Style {
+            bg: .Some(ink(if active { RAISED } else { CARD })),
+            hover_bg: .Some(ink(HOVER)),
+            pressed_bg: .Some(ink(LINE)),
+            radius: 9.0,
+        }),
+    }) { v =>
+        v.on_click(.OpenFacet(f))
+        v.text("t", t(s, f.key()), v.style(tsf(13.5, if active { GOLD } else { TEXT }, if active { FACE_MEDIUM } else { FACE })))
+    }
+}
+
+fn lib_track_row(mut v: ui.View<Msg>, s: State, ix: u64) {
+    match s.browse.rows[ix] {
+        .Track(row) => {
+            let artist = if row.artist.is_empty() { s.lang.text(.LibUnknown) } else { row.artist.clone() }
+            let meta = artist
+            if !row.album.is_empty() { meta = "${meta} · ${row.album}" }
+            if row.year > 0 { meta = "${meta} · ${row.year}" }
+            if !row.format.is_empty() { meta = "${meta} · ${row.format}" }
+            v.col("trow", ui.Box {
+                w: .Fill,
+                pad: ui.Insets.xy(13.0, 9.0),
+                gap: 4.0,
+                style: v.style(ui.Style { bg: .Some(ink(SIDE)), radius: 10.0 }),
+            }) { v =>
+                v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                    v.col("names", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                        v.text_box("title", lib_label(s, row.title), .Fill, .Hug, v.style(tsf(14.5, TEXT, FACE_MEDIUM)))
+                        v.text_box("meta", vt(s, meta), .Fill, .Hug, v.style(ts(12.0, DIM)))
+                    }
+                    if row.duration_ms > 0 {
+                        v.text("dur", vt(s, duration_text(row.duration_ms)), v.style(ts(12.0, FAINT)))
+                    }
+                }
+            }
+        }
+        .Group(_) => {}
+    }
+}
+
+fn lib_group_row(mut v: ui.View<Msg>, s: State, ix: u64) {
+    match s.browse.rows[ix] {
+        .Group(g) => {
+            v.col("grow-row", ui.Box {
+                w: .Fill,
+                pad: ui.Insets.xy(13.0, 10.0),
+                gap: 3.0,
+                style: v.style(ui.Style {
+                    bg: .Some(ink(SIDE)),
+                    hover_bg: .Some(ink(HOVER)),
+                    pressed_bg: .Some(ink(LINE)),
+                    radius: 10.0,
+                }),
+            }) { v =>
+                v.on_click(.OpenGroup(ix))
+                v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                    v.col("names", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                        v.text_box("name", lib_label(s, g.name), .Fill, .Hug, v.style(tsf(15.0, TEXT, FACE_MEDIUM)))
+                        if !g.detail.is_empty() {
+                            v.text_box("detail", vt(s, g.detail), .Fill, .Hug, v.style(ts(12.0, DIM)))
+                        }
+                    }
+                    v.text("count", vt(s, track_count_text(s.lang, g.count)), v.style(ts(12.0, FAINT)))
+                }
+            }
+        }
+        .Track(_) => {}
+    }
+}
+
+fn library_card(mut v: ui.View<Msg>, s: State, inner: f32) {
+    let rail_w = if inner < 700.0 { 140.0 } else { 158.0 }
+    let card_w = inner - rail_w - 14.0
+    v.row("library", ui.Box { w: .Fill, gap: 14.0 }) { v =>
+        // The facet rail. Root direction puts it on the right in Persian.
+        v.col("facets", ui.Box {
+            w: .Fixed { pt: rail_w },
+            pad: ui.Insets.all(10.0),
+            gap: 5.0,
+            style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }),
+        }) { v =>
+            v.text("facets-title", t(s, .PageLibrary), v.style(tsf(11.0, FAINT, FACE_MEDIUM)))
+            for f in FACETS {
+                facet_tab(mut v, s, f)
+            }
+        }
+        // The rows for the chosen facet or group.
+        v.col("browse", ui.Box {
+            w: .Fill,
+            pad: ui.Insets.all(18.0),
+            gap: 12.0,
+            style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }),
+        }) { v =>
+            v.row("head", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                if s.browse.in_group {
+                    lib_button(mut v, "back", t(s, .LibBack), .BackToGroups)
+                }
+                v.col("titles", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                    v.text("facet", t(s, s.browse.facet.key()), v.style(tsf(11.0, GOLD, FACE_MEDIUM)))
+                    let title = if s.browse.in_group { lib_label(s, s.browse.group) } else { t(s, s.browse.facet.key()) }
+                    v.text_box("title", title, .Fill, .Hug, v.style(tsf(20.0, TEXT, FACE_SEMIBOLD)))
+                    if s.browse.in_group && !s.browse.detail.is_empty() {
+                        v.text_box("detail", vt(s, s.browse.detail), .Fill, .Hug, v.style(ts(13.0, DIM)))
+                    }
+                }
+                if !s.browse.loading && s.browse.error.is_empty() {
+                    v.text("count", vt(s, facet_count_text(s.lang, s.browse.facet, s.browse.total)), v.style(ts(13.0, DIM)))
+                }
+            }
+            if !s.browse.error.is_empty() {
+                v.col("err", ui.Box { w: .Fill, pad: ui.Insets.all(14.0), gap: 6.0, style: v.style(ui.Style { bg: .Some(ink(RED, 0.10)), radius: 12.0 }) }) { v =>
+                    v.text("t", t(s, .LibError), v.style(tsf(15.0, RED, FACE_SEMIBOLD)))
+                    v.text_box("detail", vt(s, s.browse.error), .Fill, .Hug, v.style(ts(12.0, DIM)))
+                }
+            } else if s.browse.loading && s.browse.rows.is_empty() {
+                v.text("loading", t(s, .LibLoading), v.style(ts(14.0, DIM)))
+            } else if s.browse.total == 0 {
+                v.col("empty", ui.Box { w: .Fill, pad: ui.Insets.xy(4.0, 18.0), gap: 8.0 }) { v =>
+                    v.text("t", t(s, .LibEmptyTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
+                    para(mut v, s, "b", s.lang.text(.LibEmptyNote), 13.0, DIM, FACE, card_w - 36.0)
+                }
+            } else {
+                let n = s.browse.rows.len()
+                for ix in 0..n {
+                    if s.browse.facet == .Tracks || s.browse.in_group {
+                        lib_track_row(mut v, s, ix)
+                    } else {
+                        lib_group_row(mut v, s, ix)
+                    }
+                }
+            }
+            let pages = s.browse.page_count()
+            if pages > 1 {
+                let page = s.browse.offset / s.browse.limit + 1
+                v.row("pager", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                    if page > 1 {
+                        lib_button(mut v, "prev", t(s, .LibPrev), .BrowsePrev)
+                    }
+                    v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
+                    v.text("at", vt(s, "${page} ${s.lang.text(.LibOf)} ${pages}"), v.style(ts(12.0, FAINT)))
+                    v.col("grow2", ui.Box { w: .Fill }) { v => v.space() }
+                    if page < pages {
+                        lib_button(mut v, "next", t(s, .LibNext), .BrowseNext)
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     let card_w = (inner - 14.0) * 0.5 - 36.0
     match s.page {
@@ -236,12 +421,12 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
             }
             gate_card(mut v, s, inner)
             v.row("next", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-                next_card(mut v, s, "n1", .NextCatalogTitle, .NextCatalogBody, .NextTag, card_w)
+                next_card(mut v, s, "n1", .NextSearchTitle, .NextSearchBody, .NextTag, card_w)
                 next_card(mut v, s, "n2", .NextEditsTitle, .NextEditsBody, .ThenTag, card_w)
             }
         }
         .Settings => language_card(mut v, s, inner)
-        .Library => placeholder(mut v, s, .Library, inner)
+        .Library => library_card(mut v, s, inner)
         .Playlists => placeholder(mut v, s, .Playlists, inner)
         .Inbox => placeholder(mut v, s, .Inbox, inner)
         .Downloads => placeholder(mut v, s, .Downloads, inner)

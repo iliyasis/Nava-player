@@ -1,8 +1,114 @@
 /// What the window and the library's thread say to each other. Only plain values cross a channel.
 namespace nava
 
+/// The ways the local catalog can be browsed. Every facet but `Tracks` first lists its groups;
+/// picking a group asks for the tracks inside it.
+@derive(Copy, Eq)
+pub enum Facet {
+    Tracks
+    Albums
+    Artists
+    AlbumArtists
+    Genres
+    Years
+    Labels
+    Composers
+    Formats
+    Folders
+}
+
+/// Every facet in the order the Library page offers them.
+pub const FACETS: [Facet; 10] = [
+    Facet.Tracks,
+    Facet.Albums,
+    Facet.Artists,
+    Facet.AlbumArtists,
+    Facet.Genres,
+    Facet.Years,
+    Facet.Labels,
+    Facet.Composers,
+    Facet.Formats,
+    Facet.Folders,
+]
+
+/// A short stable key for a facet, used in UI node keys and tests.
+pub fn Facet.code(f: Facet) -> str {
+    match f {
+        .Tracks => "tracks"
+        .Albums => "albums"
+        .Artists => "artists"
+        .AlbumArtists => "album-artists"
+        .Genres => "genres"
+        .Years => "years"
+        .Labels => "labels"
+        .Composers => "composers"
+        .Formats => "formats"
+        .Folders => "folders"
+    }
+}
+
+/// A group of tracks under one facet value. `detail` carries the second grouping key for albums
+/// (the album artist); other facets leave it empty.
+pub struct GroupRow {
+    pub name: str = ""
+    pub detail: str = ""
+    pub count: u64 = 0
+}
+
+/// A track as the library shows it.
+pub struct TrackRow {
+    pub id: u64 = 0
+    pub path: str = ""
+    pub title: str = ""
+    pub artist: str = ""
+    pub album_artist: str = ""
+    pub album: str = ""
+    pub genre: str = ""
+    pub year: u64 = 0
+    pub label: str = ""
+    pub composer: str = ""
+    pub format: str = ""
+    pub folder: str = ""
+    pub duration_ms: u64 = 0
+}
+
+/// One row of a library page: either a group in a facet or a track inside a facet/group.
+pub enum BrowseRow {
+    Group(GroupRow)
+    Track(TrackRow)
+}
+
+/// One request for a page of the library. Without `in_group` a facet lists its groups (except
+/// `Tracks`, which always lists tracks); with `in_group` it lists the tracks inside
+/// `group`/`detail`, where an empty `group` means the unknown group. `req` lets the window drop
+/// stale answers.
+pub struct BrowseRequest {
+    pub req: u64 = 0
+    pub facet: Facet = .Tracks
+    pub in_group: bool = false
+    pub group: str = ""
+    pub detail: str = ""
+    pub offset: u64 = 0
+    pub limit: u64 = 25
+}
+
+/// The library thread's answer to a `BrowseRequest`.
+pub struct BrowsePage {
+    pub req: u64 = 0
+    pub facet: Facet = .Tracks
+    pub in_group: bool = false
+    pub group: str = ""
+    pub detail: str = ""
+    pub offset: u64 = 0
+    pub total: u64 = 0
+    pub rows: Vec<BrowseRow> = []
+    pub error: str = ""
+}
+
 /// Orders from the window to the library thread.
 pub enum ToLibrary {
+    /// Ask for one page of the library.
+    Browse(BrowseRequest)
     /// Stop after the current order; the window is closing.
     Quit
 }
@@ -10,4 +116,6 @@ pub enum ToLibrary {
 /// News from the library thread to the window. The window applies it to its own state.
 pub enum News {
     Catalog { ok: bool, fts: bool, tracks: u64, sqlite: str, detail: str }
+    /// One page of the library, tagged with the request it answers.
+    Page(BrowsePage)
 }
