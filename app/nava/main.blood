@@ -7,7 +7,7 @@ namespace nava
 
 /// The library thread: it alone owns the catalog. It runs the catalog gate, reports what it
 /// found, opens the real catalog, and answers page requests until the window closes.
-fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
+fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs, Web } {
     let p = probe(dir.clone())
     let _ = news.try_send(.Catalog {
         ok: p.ok,
@@ -38,12 +38,13 @@ fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.C
 
 /// Answers page and review requests from an open catalog. Never fails the thread: a bad query
 /// or file operation becomes an error on the answer instead.
-fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, default_dest: str) needs { std.sys.Fs } {
+fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, default_dest: str) needs { std.sys.Fs, Web } {
     loop {
         let m = (try inbox.recv()).ok() ?? return
         match move m {
             .Quit => return
             .Lists(q) => { let _ = news.try_send(.Lists(cat.lists(q))) }
+            .Details(load) => { let _ = news.try_send(.Details(track_details(load))) }
             .Recommend(q) => { let _ = news.try_send(.Picks(cat.recommend(q))) }
             .Browse(req) => {
                 let page = cat.browse(req)
@@ -81,6 +82,7 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
         match move m {
             .Quit => return
             .Lists(q) => { let _ = news.try_send(.Lists(ListReply { req: q.req, failed: true })) }
+            .Details(_) => {}
             .Recommend(q) => { let _ = news.try_send(.Picks(PickReply { req: q.req, failed: true })) }
             .Browse(req) => {
                 let page = BrowsePage {
@@ -177,6 +179,8 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
     let web: std.sync.Channel<ToWeb> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move web)
     let stop: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    let frames: std.sync.Channel<VisualOrder> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move frames)
     defer std.sync.Channel.release(move stop)
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move news)
@@ -185,6 +189,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
     scope {
         let t = fork { library_thread(dir.clone(), orders, news) }
         let pd = fork { player_thread(player_orders, news, false) }
+        let viz = fork { visualize(frames,news) }
         let net = fork { provide { std.sys.SystemProcess, Web } {
             web_thread(Clients { spotify: config.spotify.clone(), cloud: config.cloud.clone(), key: config.key.clone(),
                 exe: config.exe.clone(), client: config.client.clone() },std.path.join(dir,"Downloads"),web,news,stop)
@@ -214,6 +219,10 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let sent_resume: u64 = 0
         let sent_seek: u64 = 0
         let sent_volume: u64 = 0
+        let sent_curve = 0u64
+        let sent_ticket = 0u64
+        let visual = false
+        let path_buf: Vec<u8> = Vec.filled(131072,0)
         let open = true
         while open {
             open = r.next(
@@ -233,6 +242,21 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 { mut s, move m, mut c => on(mut s, move m, mut c) },
             )
 
+            let host = r.window_handle(ui.app.MAIN)
+            for _ in 0u64..32 {
+                let event = NativeLocale.input(host,mut path_buf)
+                if event == 0 { break }
+                if event > 0 {
+                    s.drops.push(std.text.from_utf8_lossy(path_buf[..event.to_u64()]))
+                } else if event == -2 { s.prev_track() }
+                else if event == -3 { s.next_track() }
+                else if event == -1 || (event == -4 && !s.player.playing) || (event == -5 && s.player.playing) { s.toggle_play() }
+                r.invalidate(ui.app.MAIN)
+            }
+            if !s.inbox.staging && !s.drops.is_empty() {
+                s.stage_drop()
+                r.invalidate(ui.app.MAIN)
+            }
             // A pure state change that bumps `browse.req` becomes one order to the library
             // thread. Old answers stay harmless: `hear` drops any page but the newest.
             if s.online.seq != sent_web {
@@ -300,6 +324,17 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
             // Player orders: each changed sequence becomes one message. A pause or resume that
             // a later toggle in the same turn already reversed is left out.
+            let show = s.page is .Player && s.player.panel is .Visual
+            if show != visual {
+                visual = show
+                let _ = player_orders.try_send(.Visual(show))
+                s.player.levels = []
+            }
+            if s.player.curve_seq != sent_curve {
+                let c = s.player.curve
+                let _ = player_orders.try_send(.Curve(sound.Curve { preamp: c.preamp, bands: c.bands }))
+                sent_curve = s.player.curve_seq
+            }
             if s.player.load_seq != sent_load {
                 let load = s.player.load_target
                 let _ = player_orders.try_send(.Load(PlayerLoad {
@@ -308,6 +343,17 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                     start_ms: load.start_ms,
                 }))
                 sent_load = s.player.load_seq
+            }
+            if s.player.ticket != sent_ticket && s.player.has {
+                sent_ticket = s.player.ticket
+                let _ = orders.try_send(.Details(PlayerLoad { ticket: sent_ticket, path: s.player.queue[s.player.index].path.clone() }))
+                if s.player.following() is .Some(i) {
+                    let _ = player_orders.try_send(.Prime(PlayerLoad { ticket: transition_ticket(sent_ticket), path: s.player.queue[i].path.clone() }))
+                }
+                if !s.player.art.is_none() {
+                    let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.player.art) }
+                    s.player.art = ui.ImageId.none()
+                }
             }
             if s.player.pause_seq != sent_pause {
                 if !s.player.playing { let _ = player_orders.try_send(.Pause) }
@@ -331,7 +377,15 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             let got: Vec<News> = []
             let _ = news.drain(mut got)
             if !got.is_empty() {
-                for x in move got { s.hear(move x) }
+                for x in move got {
+                    if x is .Samples { ticket, wave } {
+                        if visual && frames.len() < 2 { let _ = frames.try_send(.Wave { ticket, wave: wave.clone() }) }
+                    } else { s.hear(move x) }
+                }
+                if !s.player.details.pixels.is_empty() {
+                    let pixels = std.mem.replace(mut s.player.details.pixels, [])
+                    let _ = r.with_window(ui.app.MAIN) { mut w => s.player.art = w.upload_image(pixels,192,192) }
+                }
                 if !s.online.pixels.is_empty() {
                     let pixels = std.mem.replace(mut s.online.pixels, [])
                     let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -357,11 +411,16 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
         let _ = orders.try_send(.Quit)
         let _ = player_orders.try_send(.Quit)
+        let _ = frames.try_send(.Quit)
+        let _ = viz.join()
         let _ = stop.try_send(true)
         let _ = web.try_send(.Quit)
         let _ = net.join()
         let _ = t.join()
         let _ = pd.join()
+        if !s.player.art.is_none() {
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.player.art) }
+        }
         if !s.online.image.is_none() {
             let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.online.image) }
         }
@@ -645,7 +704,7 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (online intelligence)\n")
+                say("nava 0.1.0-dev (advanced player)\n")
                 return 0
             }
             say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")
@@ -656,7 +715,7 @@ pub fn main() -> u8 {
 }
 
 test "the library thread answers browse requests from the real catalog" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web } {
         let base = std.sys.Env.var("TEMP") ?? "."
         let dir = "$base/nava-thread-browse-test"
         let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
@@ -707,7 +766,7 @@ test "the library thread answers browse requests from the real catalog" {
 }
 
 test "the library thread stages, reviews and files imports over channels" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Web } {
         let base = std.sys.Env.var("TEMP") ?? "."
         let dir = "$base/nava-thread-import-home"
         let src = "$base/nava-thread-import-src"
@@ -774,7 +833,7 @@ test "the library thread stages, reviews and files imports over channels" {
 }
 
 test "the library thread reports a working SQLite and FTS5 gate" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, Web } {
         let home = "/nava-test"
         let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move orders)

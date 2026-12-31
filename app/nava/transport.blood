@@ -1,0 +1,210 @@
+namespace nava
+
+/// Manual selections increment the low word; buffered transitions increment the high word.
+fn transition_ticket(ticket: u64) -> u64 { ticket + 4294967296u64 }
+
+test "a manual selection supersedes queued transition and position reports" {
+    let s = State {}
+    for i in 1u64..4 { s.browse.rows.push(.Track(TrackRow { id: i, path: "$i.wav" })) }
+    s.play_row(0)
+    let old = s.player.ticket
+    let ticket = transition_ticket(old)
+    s.play_at(2)
+    s.hear(.Boundary { old, ticket, duration_ms: 5000 })
+    s.hear(.PlayerPosition { ticket, position_ms: 2000 })
+    s.hear(.PlayerEnded { ticket })
+    assert s.player.is_current(3) && s.player.playing && s.player.position_ms == 0
+    assert s.picks.finished.is_empty()
+}
+
+@derive(Copy, Eq)
+pub enum Repeat { Off, All, One }
+
+@derive(Copy, Eq)
+pub enum Panel { Queue, Equalizer, Lyrics, Visual }
+
+pub struct TrackDetails {
+    pub ticket: u64 = 0
+    pub lyrics: str = ""
+    pub lines: Vec<sound.Line> = []
+    pub pixels: Vec<u8> = []
+}
+
+fn read_sidecar(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size == 0 || size > 524288 { return "" }
+    let data = std.bytes.Bytes.with_capacity(size)
+    if std.sys.Fs.read_at(fd,0,size,mut data)? != size { return "" }
+    std.text.from_utf8_lossy(data.into_vec())
+}
+
+fn track_details(load: PlayerLoad) -> TrackDetails needs { std.sys.Fs, Web } {
+    let out = TrackDetails { ticket: load.ticket }
+    let tags = sound.read_tags(load.path) ?? sound.Tags {}
+    if tags.cover is .Some(pic) {
+        let pixels: Vec<u8> = Vec.filled(192 * 192 * 4,0)
+        if Web.thumbnail(pic.bytes,mut pixels) == 1 { out.pixels = pixels }
+    }
+    out.lyrics = tags.lyrics
+    out.lines = tags.lines
+    if out.lines.is_empty() {
+        let ext = std.path.extension(load.path) ?? ""
+        if !ext.is_empty() {
+            let path = "${load.path[..load.path.len() - ext.len()]}lrc"
+            let lrc = read_sidecar(path) ?? ""
+            if !lrc.is_empty() && lrc.len() <= 524288 {
+                out.lines = sound.parse_lrc(lrc)
+                if out.lyrics.is_empty() { out.lyrics = lrc }
+            }
+        }
+    }
+    out
+}
+
+fn PlayerState.reset_details(mut p: PlayerState) {
+    p.details = TrackDetails {}
+    p.levels = []
+    p.offset = p.index / 20 * 20
+}
+
+fn State.record_end(mut s: State, ticket: u64) {
+    if s.picks.last_ticket == ticket { return }
+    s.picks.last_ticket = ticket
+    s.picks.finished.push(s.player.queue[s.player.index].id)
+    s.picks.refresh()
+}
+
+fn PlayerState.following(p: PlayerState) -> Option<u64> {
+    if !p.has { return .None }
+    if p.repeat is .One { return .Some(p.index) }
+    if p.has_next() { return .Some(p.index + 1) }
+    if p.repeat is .All { return .Some(0) }
+    .None
+}
+
+fn PlayerState.new_order(mut p: PlayerState) {
+    p.original = []
+    if !p.shuffle || p.queue.is_empty() { return }
+    for t in p.queue { p.original.push(copy_track(t)) }
+    let seed = (p.ticket % 2147483646 + p.revision % 2147483646 + 1) % 2147483647 + 1
+    let first = p.index + 1
+    let end = p.queue.len()
+    while end > first + 1 {
+        seed = seed * 48271 % 2147483647
+        let k = first + seed % (end - first)
+        end -= 1
+        let t = copy_track(p.queue[k])
+        p.queue[k] = copy_track(p.queue[end])
+        p.queue[end] = t
+    }
+}
+
+/// Invalidate any transition already buffered at the tail of the old order.
+fn State.reprime(mut s: State) {
+    s.player.revision += 1
+    if !s.player.has || !s.player.error.is_empty() { return }
+    let playing = s.player.playing
+    let pos = s.player.position_ms
+    s.load_current(pos)
+    if !playing { s.toggle_play() }
+}
+
+fn State.shuffle_queue(mut s: State) {
+    let p = s.player
+    if p.shuffle && !p.original.is_empty() {
+        let id = p.queue[p.index].id
+        let index = 0u64
+        for i in 0..p.original.len() { if p.original[i].id == id { index = i; break } }
+        s.player.index = index
+        s.player.queue = std.mem.replace(mut s.player.original, [])
+        s.player.shuffle = false
+    } else {
+        s.player.shuffle = !s.player.shuffle
+        s.player.new_order()
+    }
+    s.reprime()
+}
+
+fn State.queue_edit(mut s: State, i: u64, remove: bool) {
+    if i >= s.player.queue.len() || i == s.player.index || (!remove && i == 0) { return }
+    if remove {
+        let _ = try s.player.queue.remove(i)
+        if i < s.player.index { s.player.index -= 1 }
+    } else {
+        let row = copy_track(s.player.queue[i])
+        s.player.queue[i] = copy_track(s.player.queue[i - 1])
+        s.player.queue[i - 1] = row
+        if s.player.index == i - 1 { s.player.index += 1 }
+    }
+    s.player.shuffle = false
+    s.player.original = []
+    s.reprime()
+}
+
+fn PlayerState.adjust(mut p: PlayerState, band: u64, step: f64) {
+    if band > 10 { return }
+    let old = if band == 10 { p.curve.preamp } else { p.curve.bands[band] }
+    let next = std.f64.clamp(old + step,-12.0,12.0)
+    if band == 10 { p.curve.preamp = next } else { p.curve.bands[band] = next }
+    p.preset = ""
+    p.curve_seq += 1
+}
+
+test "repeat, shuffle, manual queue edits and EQ keep the current selection" {
+    let s = State {}
+    for i in 1u64..12 { s.browse.rows.push(.Track(TrackRow { id: i, path: "$i.wav" })) }
+    s.play_row(2)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s,.Shuffle,mut cmds)
+    assert s.player.shuffle && s.player.is_current(3) && s.player.queue.len() == 11
+    on(mut s,.Shuffle,mut cmds)
+    for k in 0u64..11 { assert s.player.queue[k].id == k + 1 }
+    s.queue_edit(0,true)
+    assert s.player.index == 1 && s.player.is_current(3)
+    s.queue_edit(2,false)
+    assert s.player.index == 2 && s.player.is_current(3)
+    on(mut s,.Repeat,mut cmds)
+    s.play_at(9)
+    assert (s.player.following() ?? 99) == 0
+    on(mut s,.Repeat,mut cmds)
+    assert (s.player.following() ?? 99) == 9
+    on(mut s,.Preset(.Bass),mut cmds)
+    assert s.player.preset == "bass" && s.player.curve_seq == 1
+    on(mut s,.Band(0,50.0),mut cmds)
+    assert s.player.curve.bands[0] == 12.0 && s.player.preset.is_empty()
+    on(mut s,.Band(10,-50.0),mut cmds)
+    assert s.player.curve.preamp == -12.0
+}
+
+test "drop orders stage files one at a time for review only" {
+    let s = State { drops: ["one.wav","folder"] }
+    s.inbox.mode = .Move
+    s.stage_drop()
+    s.stage_drop()
+    assert s.inbox.stage_seq == 1 && s.inbox.stage_target.source == "one.wav" && s.page is .Inbox
+    s.hear(.Imported(ImportSummary {}))
+    s.stage_drop()
+    assert s.inbox.stage_seq == 2 && s.inbox.stage_target.source == "folder"
+    assert s.inbox.mode is .Copy && s.inbox.approve_seq == 0
+}
+
+test "sidecar timestamps and stale details are handled locally" {
+    provide { std.sys.MemFs, Web } {
+        std.sys.Fs.write_atomic("/track.lrc","[00:01.00]first\n[00:03.00]second")?
+        let d = track_details(PlayerLoad { ticket: 4, path: "/track.wav" })
+        assert d.lines.len() == 2 && d.lines[0].ms == 1000 && d.lines[1].ms == 3000
+        let s = State {}
+        s.hear(.Details(move d))
+        assert s.player.details.lines.is_empty()
+    }
+}
+
+test "spectrum detects a bin-centered test signal and silence" {
+    let wave: Vec<f32> = Vec.filled(512,0.0)
+    assert spectrum(wave)[4] == 0.0
+    for i in 0u64..512 { wave[i] = (6.283185307179586 * 5.0 * i.to_f64() / 512.0).sin().to_f32() }
+    let levels = spectrum(wave)
+    assert levels.len() == 32 && levels[4] > 0.9 && levels[25] < 0.01
+}

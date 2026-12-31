@@ -1003,6 +1003,9 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
         style: v.style(ui.Style { bg: .Some(ink(SIDE)), border_w: 1.0, border: .Some(ink(LINE)) }),
     }) { v =>
         v.row("p-row", ui.Box { w: .Fill, align: .Center, gap: 14.0 }) { v =>
+            if !p.art.is_none() && win_w > 720.0 {
+                v.image("album",ui.Size { w: 52.0, h: 52.0 },p.art)
+            }
             v.col("p-info", ui.Box { w: .Fill, gap: 2.0 }) { v =>
                 v.row("p-head",ui.Box { w: .Fill, gap: 10.0, align: .Center }) { v =>
                     v.text("p-kicker", t(s, .PlayerNowPlaying), v.style(tsf(10.0, GOLD, FACE_MEDIUM)))
@@ -1029,10 +1032,10 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
                 }
             }
             v.row("p-transport", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { v =>
-                inbox_tone_button(mut v, "p-prev", t(s, .PlayerPrev), p.has_prev(), RAISED, TEXT, .PrevTrack)
+                inbox_tone_button(mut v, "p-prev", t(s, .PlayerPrev), p.has_prev() || (p.has && p.repeat is .All), RAISED, TEXT, .PrevTrack)
                 let play_label = if p.playing { t(s, .PlayerPause) } else { t(s, .PlayerPlay) }
                 inbox_tone_button(mut v, "p-toggle", play_label, p.has, GOLD, BG, .TogglePlay)
-                inbox_tone_button(mut v, "p-next", t(s, .PlayerNext), p.has_next(), RAISED, TEXT, .NextTrack)
+                inbox_tone_button(mut v, "p-next", t(s, .PlayerNext), p.has_next() || (p.has && p.repeat is .All), RAISED, TEXT, .NextTrack)
             }
             v.row("p-volume", ui.Box { w: .Fixed { pt: 170.0 }, align: .Center, gap: 8.0 }) { v =>
                 v.col("p-vol-label", ui.Box { w: .Fixed { pt: 52.0 } }) { v =>
@@ -1205,6 +1208,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
             gate_card(mut v, s, inner)
         }
         .Settings => language_card(mut v, s, inner)
+        .Player => player_page(mut v,s,inner)
         .Library => library_card(mut v, s, inner)
         .Playlists => lists_page(mut v, s)
         .Inbox => inbox_page(mut v, s, inner)
@@ -1213,6 +1217,15 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
 }
 
 pub fn draw(mut v: ui.View<Msg>, s: State) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Left,ctrl,.PrevTrack)
+    v.key(.Right,ctrl,.NextTrack)
+    v.key(.Space,ctrl,.TogglePlay)
+    if s.page is .Player || s.page is .Home {
+        v.key(.Space,ui.Mods {},.TogglePlay)
+        v.key(.Left,ui.Mods {},.Skip(false))
+        v.key(.Right,ui.Mods {},.Skip(true))
+    }
     let inner = v.width() - 264.0 - 68.0
     let root = v.style(ui.Style { bg: .Some(ink(BG)), direction: s.lang.direction() })
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { v =>
@@ -1228,6 +1241,7 @@ pub fn draw(mut v: ui.View<Msg>, s: State) {
             nav_item(mut v, "home", .Home, t(s, .PageHome), s.page)
             nav_item(mut v, "library", .Library, t(s, .PageLibrary), s.page)
             nav_item(mut v, "playlists", .Playlists, t(s, .PagePlaylists), s.page)
+            nav_item(mut v, "player", .Player, t(s,.PagePlayer), s.page)
             v.space()
             v.text("sec-work", t(s, .SectionWork), v.style(tsf(11.0, FAINT, FACE_MEDIUM)))
             nav_item(mut v, "inbox", .Inbox, t(s, .PageInbox), s.page)

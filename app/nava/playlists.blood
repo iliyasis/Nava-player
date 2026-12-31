@@ -183,6 +183,8 @@ fn State.play_list(mut s: State, i: u64) {
     s.player.queue = []
     for row in s.lists.rows { s.player.queue.push(copy_track(row)) }
     s.player.has = true
+    s.player.index = i
+    s.player.new_order()
     s.play_at(i)
 }
 

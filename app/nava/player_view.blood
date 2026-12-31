@@ -1,0 +1,95 @@
+namespace nava
+
+fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
+    let p = s.player
+    v.row("tabs",ui.Box { w: .Fill, gap: 6.0 }) { v =>
+        for (panel,label) in [(Panel.Queue,Key.Queue),(.Equalizer,.Equalizer),(.Lyrics,.Lyrics),(.Visual,.Visual)] {
+            inbox_tone_button(mut v,s.lang.text(label),t(s,label),true,RAISED,if panel == p.panel { GOLD } else { TEXT },.Panel(panel))
+        }
+    }
+    match p.panel {
+        .Queue => {
+            v.row("modes",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
+                inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,RAISED,if p.shuffle { GOLD } else { TEXT },.Shuffle)
+                let key: Key = match p.repeat { .One => .RepeatOne, .All => .RepeatAll, .Off => .RepeatOff }
+                inbox_tone_button(mut v,"repeat",t(s,key),true,RAISED,if p.repeat is .Off { TEXT } else { GOLD },.Repeat)
+                v.text("count",vt(s,track_count_text(s.lang,p.queue.len())),v.style(ts(12.0,DIM)))
+            }
+            let end = std.num.min(p.offset + 20,p.queue.len())
+            if p.offset > 0 { lib_button(mut v,"back",t(s,.LibPrev),.QueuePage(p.offset - 20)) }
+            for i in p.offset..end {
+                let tr = p.queue[i]
+                v.row("entry$i",ui.Box { w: .Fill, gap: 6.0, align: .Center }) { v =>
+                    v.col("track",ui.Box { w: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 9.0 }) }) { v =>
+                        v.on_click(.PlayAt(i))
+                        v.text_box("title",lib_label(s,tr.title),.Fill,.Hug,v.style(tsf(14.0,if i == p.index { GOLD } else { TEXT },FACE_MEDIUM)))
+                        v.text_box("artist",lib_label(s,tr.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
+                    }
+                    if i != p.index {
+                        inbox_tone_button(mut v,"up",t(s,.ListUp),i > 0,RAISED,TEXT,.QueueEdit(i,false))
+                        inbox_tone_button(mut v,"remove",t(s,.ListRemove),true,RAISED,RED,.QueueEdit(i,true))
+                    }
+                }
+            }
+            if end < p.queue.len() { lib_button(mut v,"more",t(s,.LibNext),.QueuePage(end)) }
+        }
+        .Equalizer => {
+            for row in 0u64..3 {
+                v.row("presets$row",ui.Box { w: .Fill, gap: 6.0 }) { v =>
+                    for k in 0u64..4 {
+                        let preset = sound.PRESETS[row*4+k]
+                        inbox_tone_button(mut v,preset.name(),preset.name(),true,RAISED,if p.preset == preset.name() { GOLD } else { TEXT },.Preset(preset))
+                    }
+                }
+            }
+            for i in 0u64..11 {
+                let db = if i == 10 { p.curve.preamp } else { p.curve.bands[i] }
+                let label = if i == 10 { t(s,.Preamp) } else { "${sound.BAND_NAMES[i]} Hz" }
+                v.row("band$i",ui.Box { w: .Fill, gap: 9.0, align: .Center }) { v =>
+                    v.text_box("label",label,.Fixed { pt: 84.0 },.Hug,v.style(ts(13.0,TEXT)))
+                    inbox_tone_button(mut v,"less","−",db > -12.0,RAISED,TEXT,.Band(i,-1.0))
+                    let width = (inner - 300.0) * ((db + 12.0) / 24.0).to_f32()
+                    v.row("level",ui.Box { w: .Fixed { pt: inner - 300.0 }, h: .Fixed { pt: 8.0 },style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 4.0 }) }) { v =>
+                        if width > 0.0 { v.rect("fill",ui.Box { w: .Fixed { pt: width }, h: .Fill,style: v.style(ui.Style { bg: .Some(ink(TEAL)),radius: 4.0 }) }) }
+                    }
+                    inbox_tone_button(mut v,"more","+",db < 12.0,RAISED,TEXT,.Band(i,1.0))
+                    v.text("value","$db dB",v.style(ts(12.0,DIM)))
+                }
+            }
+        }
+        .Lyrics => {
+            if !p.art.is_none() { v.image("cover",ui.Size { w: 152.0,h: 152.0 },p.art) }
+            let d = p.details
+            if !d.lines.is_empty() {
+                let at = 0u64
+                for i in 0..d.lines.len() {
+                    if d.lines[i].ms > p.position_ms { break }
+                    at = i
+                }
+                let first = if at > 2 { at - 2 } else { 0u64 }
+                for i in first..std.num.min(at + 6,d.lines.len()) {
+                    let line = d.lines[i]
+                    v.col("line$i",ui.Box { w: .Fill }) { v =>
+                        v.on_click(.SeekTo(line.ms))
+                        v.text_box("words",vt(s,line.text),.Fill,.Hug,v.style(tsf(17.0,if i == at && p.position_ms >= line.ms { GOLD } else { DIM },FACE_MEDIUM)))
+                    }
+                }
+            } else if !d.lyrics.is_empty() {
+                let i = 0u64
+                for line in d.lyrics.split("\n") {
+                    v.text_box("plain$i",vt(s,line.trim()),.Fill,.Hug,v.style(ts(15.0,TEXT)))
+                    i += 1
+                    if i == 400 { break }
+                }
+            } else { v.text("none",t(s,.NoLyrics),v.style(ts(14.0,DIM))) }
+        }
+        .Visual => {
+            v.row("spectrum",ui.Box { w: .Fill,h: .Fixed { pt: 220.0 },align: .Center,gap: 4.0,style: v.style(ui.Style { bg: .Some(ink(SIDE)),radius: 12.0 }) }) { v =>
+                for i in 0u64..32 {
+                    let gain = if p.playing && i < p.levels.len() { p.levels[i] } else { 0.0 }
+                    v.rect("bar$i",ui.Box { w: .Fill,h: .Fixed { pt: 4.0 + 196.0 * gain },style: v.style(ui.Style { bg: .Some(ink(if gain > 0.68 { GOLD } else { TEAL })),radius: 4.0 }) })
+                }
+            }
+        }
+    }
+}

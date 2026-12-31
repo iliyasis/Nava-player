@@ -61,6 +61,8 @@ fn State.play_pick(mut s: State, id: u64) {
         if row.track.id == id {
             s.player.queue = [copy_track(row.track)]
             s.player.has = true
+            s.player.index = 0
+            s.player.new_order()
             s.play_at(0)
             return
         }

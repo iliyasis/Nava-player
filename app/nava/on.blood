@@ -4,6 +4,16 @@ namespace nava
 
 /// Messages that come from the window itself.
 pub enum Msg {
+    Panel(Panel)
+    Shuffle
+    Repeat
+    PlayAt(u64)
+    QueueEdit(u64,bool)
+    QueuePage(u64)
+    Preset(sound.Preset)
+    Band(u64,f64)
+    SeekTo(u64)
+    Skip(bool)
     WebQuery(str)
     ToggleOnline
     SkipWeb
@@ -68,6 +78,26 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
+        .Panel(panel) => { s.player.panel = panel }
+        .PlayAt(i) => s.play_at(i)
+        .QueueEdit(i,remove) => s.queue_edit(i,remove)
+        .QueuePage(i) => if i < s.player.queue.len() { s.player.offset = i }
+        .Shuffle => s.shuffle_queue()
+        .Repeat => {
+            s.player.repeat = match s.player.repeat { .Off => .All, .All => .One, .One => .Off }
+            s.reprime()
+        }
+        .Preset(p) => {
+            s.player.curve = p.curve()
+            s.player.preset = p.name()
+            s.player.curve_seq += 1
+        }
+        .Band(i,step) => s.player.adjust(i,step)
+        .SeekTo(ms) => s.seek_ms(ms)
+        .Skip(forward) => {
+            let ms = s.player.position_ms
+            s.seek_ms(if forward { ms + 5000 } else if ms > 5000 { ms - 5000 } else { 0 })
+        }
         .WebQuery(text) => { s.online.query = text }
         .ToggleOnline => if !s.online.busy {
             s.online.enabled = !s.online.enabled

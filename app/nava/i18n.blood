@@ -23,6 +23,17 @@ pub enum Key {
     SectionLibrary
     SectionWork
     PageHome
+    PagePlayer
+    Queue
+    Equalizer
+    Lyrics
+    Visual
+    Shuffle
+    RepeatOff
+    RepeatAll
+    RepeatOne
+    NoLyrics
+    Preamp
     PageLibrary
     PagePlaylists
     PageInbox
@@ -334,6 +345,17 @@ fn en(k: Key) -> str {
         .SectionLibrary => "LIBRARY"
         .SectionWork => "WORK"
         .PageHome => "Home"
+        .PagePlayer => "Player"
+        .Queue => "Queue"
+        .Equalizer => "Equalizer"
+        .Lyrics => "Lyrics"
+        .Visual => "Spectrum"
+        .Shuffle => "Shuffle"
+        .RepeatOff => "Repeat: off"
+        .RepeatAll => "Repeat all"
+        .RepeatOne => "Repeat one"
+        .NoLyrics => "No embedded lyrics or matching .lrc file."
+        .Preamp => "Preamp"
         .PageLibrary => "Library"
         .PagePlaylists => "Playlists"
         .PageInbox => "Inbox"
@@ -529,6 +551,17 @@ fn fa(k: Key) -> str {
         .SectionLibrary => "کتابخانه"
         .SectionWork => "کارها"
         .PageHome => "خانه"
+        .PagePlayer => "پخش‌کننده"
+        .Queue => "صف پخش"
+        .Equalizer => "اکولایزر"
+        .Lyrics => "متن آهنگ"
+        .Visual => "طیف صدا"
+        .Shuffle => "پخش تصادفی"
+        .RepeatOff => "بدون تکرار"
+        .RepeatAll => "تکرار همه"
+        .RepeatOne => "تکرار آهنگ"
+        .NoLyrics => "متن آهنگ در فایل یا در فایل هم‌نام با پسوند lrc پیدا نشد."
+        .Preamp => "پیش‌تقویت"
         .PageLibrary => "کتابخانه"
         .PagePlaylists => "پلی‌لیست‌ها"
         .PageInbox => "صندوق ورودی"
@@ -728,6 +761,8 @@ test "every key has text in both languages" {
         Key.BrandMain, Key.BrandAlt, Key.BrandTagline, Key.Version,
         Key.SectionLibrary, Key.SectionWork,
         Key.PageHome, Key.PageLibrary, Key.PagePlaylists, Key.PageInbox, Key.PageDownloads, Key.PageSettings,
+        Key.PagePlayer, Key.Queue, Key.Equalizer, Key.Lyrics, Key.Visual, Key.Shuffle,
+        Key.RepeatOff, Key.RepeatAll, Key.RepeatOne, Key.NoLyrics, Key.Preamp,
         Key.NoteHome, Key.NoteLibrary, Key.NotePlaylists, Key.NoteInbox, Key.NoteDownloads, Key.NoteSettings,
         Key.WebEnable, Key.WebDisable, Key.WebHint, Key.WebQuery, Key.WebVisit, Key.WebCover,
         Key.WebDownload, Key.WebReview, Key.WebApply, Key.WebEmpty, Key.WebFailed,
