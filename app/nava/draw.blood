@@ -253,7 +253,8 @@ fn language_card(mut v: ui.View<Msg>, s: State, inner: f32) {
             lang_choice(mut v, s, "en", .En)
             lang_choice(mut v, s, "fa", .Fa)
         }
-        v.text("soon", t(s, .NotBuiltYet), v.style(ts(13.0, FAINT)))
+        online_switch(mut v,s,inner-48.0)
+        para(mut v,s,"setup",s.lang.text(.WebSetup),12.5,DIM,FACE,inner-48.0)
     }
 }
 
@@ -376,6 +377,7 @@ const RED_BG: u32 = 0x3a1c22
 /// Which state field an Inbox text box edits.
 @derive(Copy)
 enum FieldTarget {
+    WebQuery
     Name
     Rule
     Source
@@ -385,6 +387,7 @@ enum FieldTarget {
 
 fn field_msg(target: FieldTarget, move text: str) -> Msg {
     match target {
+        .WebQuery => .WebQuery(text)
         .Name => .ListName(text)
         .Rule => .ListRule(text)
         .Source => .ImportSource(text)
@@ -624,6 +627,12 @@ fn inbox_editor(mut v: ui.View<Msg>, s: State, width: f32) {
             if move_active { GOLD } else { RAISED }, if move_active { BG } else { DIM }, .SetImportMode(.Move))
     }
 
+    if s.online.enabled {
+        v.row("identify",ui.Box { w: .Fill, gap: 6.0 }) { v =>
+            inbox_tone_button(mut v,"mb","MusicBrainz",!s.online.busy && !s.inbox.busy,RAISED,TEXT,.FindDraft(.MusicBrainz))
+            inbox_tone_button(mut v,"fp","AcoustID",s.online.fingerprint && !s.online.busy && !s.inbox.busy,RAISED,TEXT,.FindDraft(.AcoustID))
+        }
+    }
     v.row("i-actions", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
         inbox_tone_button(mut v, "i-save", t(s, .InboxSave), !s.inbox.busy, RAISED, TEXT, .SaveImport)
         inbox_tone_button(mut v, "i-approve", t(s, .InboxApprove), can_approve, GOLD, BG, .ApproveImport)
@@ -1104,6 +1113,65 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+fn online_switch(mut v: ui.View<Msg>, s: State, w: f32) {
+    para(mut v,s,"privacy",s.lang.text(.WebHint),13.0,DIM,FACE,w)
+    inbox_tone_button(mut v,"enable",t(s,if s.online.enabled { .WebDisable } else { .WebEnable }),!s.online.busy,RAISED,TEXT,.ToggleOnline)
+}
+
+fn downloads(mut v: ui.View<Msg>, s: State, inner: f32) {
+    let o = s.online
+    online_switch(mut v,s,inner)
+    if !o.enabled { return }
+    inbox_text_field(mut v,s,"web-query",.WebQuery,.WebQuery,o.query)
+    let ready = !o.busy && !o.query.trim().is_empty()
+    let browser = " (${t(s,.WebBrowser)})"
+    v.row("providers",ui.Box { w: .Fill, gap: 8.0 }) { v =>
+        inbox_tone_button(mut v,"mb","MusicBrainz",ready,RAISED,TEXT,.WebSearch(.MusicBrainz))
+        inbox_tone_button(mut v,"cc","Commons · CC0",ready,RAISED,TEXT,.WebSearch(.Commons))
+        if s.player.has { inbox_tone_button(mut v,"now",t(s,.WebCurrent),!o.busy,RAISED,GOLD,.FindCurrent) }
+    }
+    v.row("streaming",ui.Box { w: .Fill, gap: 8.0 }) { v =>
+        inbox_tone_button(mut v,"spotify",if o.spotify { "Spotify" } else { "Spotify$browser" },ready,RAISED,TEXT,.WebSearch(.Spotify))
+        inbox_tone_button(mut v,"cloud",if o.cloud { "SoundCloud" } else { "SoundCloud$browser" },ready,RAISED,TEXT,.WebSearch(.SoundCloud))
+    }
+    if o.busy {
+        v.text("working",t(s,.WebWorking),v.style(ts(13.0,GOLD)))
+        if !o.active.audio.is_empty() {
+            v.text_box("current",vt(s,o.active.query),.Fill,.Hug,v.style(ts(13.0,TEXT)))
+            let size = if o.total > 0 { "${o.received * 100 / o.total}%" } else { "${o.received / 1024} KiB" }
+            v.text("progress",vt(s,"$size · ${s.lang.text(.WebQueue)}: ${o.waiting.len()}"),v.style(ts(13.0,TEAL)))
+        }
+    } else if !o.error.is_empty() {
+        v.row("failure",ui.Box { w: .Fill, gap: 8.0, align: .Center }) { v =>
+            v.text("error",vt(s,"${s.lang.text(.WebFailed)}: ${o.error}"),v.style(ts(13.0,RED)))
+            lib_button(mut v,"retry",t(s,.WebRetry),.RetryWeb)
+            lib_button(mut v,"skip",t(s,.WebSkip),.SkipWeb)
+        }
+    } else if o.searched && o.hits.is_empty() {
+        v.text("none",t(s,.WebEmpty),v.style(ts(13.0,DIM)))
+    }
+    for i in 0..o.files.len() {
+        v.row("file$i",ui.Box { w: .Fill, gap: 8.0, align: .Center }) { v =>
+            v.text_box("path",vt(s,o.files[i]),.Fill,.Hug,v.style(ts(12.0,TEAL)))
+            inbox_tone_button(mut v,"review",t(s,.WebReview),!s.inbox.staging,RAISED,TEXT,.ReviewFile(i))
+        }
+    }
+    if o.cached { v.text("cache",t(s,.WebCache),v.style(ts(12.0,DIM))) }
+    for i in 0..o.hits.len() {
+        let h = o.hits[i]
+        v.col("hit$i",ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 10.0 }) }) { v =>
+            v.text_box("name",vt(s,h.title),.Fill,.Hug,v.style(tsf(15.0,TEXT,FACE_MEDIUM)))
+            v.text_box("artist",vt(s,if h.album.is_empty() { h.artist.clone() } else { "${h.artist} · ${h.album}" }),.Fill,.Hug,v.style(ts(13.0,DIM)))
+            v.row("actions",ui.Box { w: .Fill, gap: 6.0 }) { v =>
+                if !h.link.is_empty() { inbox_tone_button(mut v,"visit",t(s,.WebVisit),!o.busy,RAISED,TEXT,.VisitHit(i,false)) }
+                if !h.cover.is_empty() { inbox_tone_button(mut v,"cover",t(s,.WebCover),!o.busy,RAISED,TEXT,.VisitHit(i,true)) }
+                if !h.audio.is_empty() { inbox_tone_button(mut v,"download",t(s,.WebDownload),o.waiting.len() < 10,GOLD,BG,.GetAudio(i)) }
+                if o.draft != 0 && s.inbox.selected == o.draft { inbox_tone_button(mut v,"draft",t(s,.WebApply),!s.inbox.busy,GOLD,BG,.UseHit(i)) }
+            }
+        }
+    }
+}
+
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     match s.page {
         .Home => {
@@ -1119,7 +1187,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
         .Library => library_card(mut v, s, inner)
         .Playlists => lists_page(mut v, s)
         .Inbox => inbox_page(mut v, s, inner)
-        .Downloads => placeholder(mut v, s, .Downloads, inner)
+        .Downloads => downloads(mut v, s, inner)
     }
 }
 

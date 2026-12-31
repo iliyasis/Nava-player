@@ -15,7 +15,8 @@ Package {
     ffi: Ffi {
         symbols: ["nv_*"]
         windows: Link {
-            c_sources: ["win/locale.c"]
+            c_sources: ["win/locale.c", "win/online.c"]
+            libs: ["winhttp", "shell32"]
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
         }
     }

@@ -1,0 +1,281 @@
+namespace nava
+
+pub shareable extern service Web {
+    fn open(host: [u8], path: [u8], auth: [u8], mut handle: u64, mut length: u64) -> i32 = "nv_http_open"
+    fn read(handle: u64, mut bytes: [u8]) -> i32 = "nv_http_read"
+    fn close(handle: u64) = "nv_http_close"
+    fn visit(url: [u8]) -> i32 = "nv_visit"
+}
+
+@derive(Copy, Eq)
+pub enum Site { MusicBrainz, Spotify, SoundCloud, Commons, AcoustID }
+
+pub struct Hit {
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub link: str = ""
+    pub audio: str = ""
+    pub cover: str = ""
+}
+
+pub struct Job {
+    pub site: Site = .MusicBrainz
+    pub query: str = ""
+    pub path: str = ""
+    pub visit: str = ""
+    pub audio: str = ""
+    pub draft: u64 = 0
+}
+
+pub struct WebResult {
+    pub hits: Vec<Hit> = []
+    pub error: str = ""
+    pub file: str = ""
+    pub cached: bool = false
+}
+
+pub enum ToWeb { Run(Job), Quit }
+
+fn escaped(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let c = std.text.byte(s,i)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126 {
+            b.push_byte(c)
+        } else {
+            b.push_byte(37)
+            b.push_byte(std.text.byte(hex,c.to_u64() / 16))
+            b.push_byte(std.text.byte(hex,c.to_u64() % 16))
+        }
+    }
+    b.into_str_lossy()
+}
+
+priv fn field_at(v: std.json.Value, path: str) -> Option<view std.json.Value> {
+    let cut = path.find("/") ?? path.len()
+    let child = if v.is_array() { v.at_view(std.num.parse_u64(path[..cut]) ?? std.u64.MAX) } else { v.get_view(path[..cut]) }
+    let .Some(x) = child else { return .None }
+    if cut == path.len() { return .Some(x) }
+    field_at(x,path[cut+1..])
+}
+
+priv fn string_at(v: std.json.Value, path: str) -> str {
+    if field_at(v,path) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn audio_path(url: str) -> str {
+    let prefix = "https://upload.wikimedia.org/wikipedia/commons/"
+    if !url.starts_with(prefix) || url.contains("?") || url.contains("#") || url.contains("\\") || url.contains("..") { return "" }
+    let lower = std.text.lower(url)
+    if !lower.ends_with(".wav") && !lower.ends_with(".flac") && !lower.ends_with(".mp3") { return "" }
+    url["https://upload.wikimedia.org".len()..].clone()
+}
+
+fn web_results(site: Site, data: [u8]) -> WebResult {
+    let bad = WebResult { error: "response" }
+    let v = std.json.Value.parse_bytes(data) ?? return bad
+    let list = match site {
+        .MusicBrainz => "recordings"
+        .Spotify => "tracks/items"
+        .SoundCloud => "collection"
+        .AcoustID => "results"
+        .Commons => "query/pages"
+    }
+    if site == .Commons && v.get_view("query") is .None && v.get_view("error") is .None { return WebResult {} }
+    let array = field_at(v,list) ?? return bad
+    if !array.is_array() { return bad }
+    let out = WebResult {}
+    for i in 0..std.num.min(array.len(), 20) {
+        let row = array.at_view(i) ?? continue
+        let h = Hit {}
+        match site {
+            .MusicBrainz => {
+                h.title = string_at(row,"title")
+                h.artist = string_at(row,"artist-credit/0/name")
+                h.album = string_at(row,"releases/0/title")
+                h.link = "https://musicbrainz.org/recording/${escaped(string_at(row,"id"))}"
+                let release = string_at(row,"releases/0/id")
+                if !release.is_empty() { h.cover = "https://coverartarchive.org/release/${escaped(release)}/front-250" }
+            }
+            .Spotify => {
+                h.title = string_at(row,"name")
+                h.artist = string_at(row,"artists/0/name")
+                h.album = string_at(row,"album/name")
+                h.link = "https://open.spotify.com/track/${escaped(string_at(row,"id"))}"
+                let cover = string_at(row,"album/images/0/url")
+                if cover.starts_with("https://i.scdn.co/") { h.cover = cover }
+            }
+            .SoundCloud => {
+                h.title = string_at(row,"title")
+                h.artist = string_at(row,"user/username")
+                let link = string_at(row,"permalink_url")
+                if link.starts_with("https://soundcloud.com/") { h.link = link }
+                let cover = string_at(row,"artwork_url")
+                if cover.starts_with("https://i1.sndcdn.com/") { h.cover = cover }
+            }
+            .Commons => {
+                let info = field_at(row,"imageinfo/0") ?? continue
+                if string_at(info,"extmetadata/LicenseShortName/value") != "CC0" { continue }
+                let url = string_at(info,"url")
+                if audio_path(url).is_empty() || !string_at(info,"mime").starts_with("audio/") { continue }
+                h.title = string_at(row,"title")
+                h.artist = "Wikimedia Commons · CC0"
+                h.audio = url
+                h.link = "https://commons.wikimedia.org/wiki/${escaped(h.title)}"
+            }
+            .AcoustID => {
+                h.title = string_at(row,"recordings/0/title")
+                h.artist = string_at(row,"recordings/0/artists/0/name")
+                h.album = string_at(row,"recordings/0/releasegroups/0/title")
+                h.link = "https://musicbrainz.org/recording/${escaped(string_at(row,"recordings/0/id"))}"
+            }
+        }
+        if !h.title.is_empty() { out.hits.push(h) }
+    }
+    out
+}
+
+struct Endpoint { host: str, path: str, auth: str = "" }
+
+struct Clients { spotify: str, cloud: str, key: str, exe: str }
+
+fn clients() -> Clients needs { std.sys.Env } {
+    Clients {
+        spotify: std.sys.Env.var("NAVA_SPOTIFY_TOKEN") ?? "",
+        cloud: std.sys.Env.var("NAVA_SOUNDCLOUD_TOKEN") ?? "",
+        key: std.sys.Env.var("NAVA_ACOUSTID_KEY") ?? "",
+        exe: std.sys.Env.var("NAVA_FPCALC") ?? "",
+    }
+}
+
+priv fn endpoint(j: Job, config: Clients) -> Option<Endpoint> needs { std.sys.Process } {
+    let q = escaped(j.query)
+    match j.site {
+        .MusicBrainz => .Some(Endpoint { host: "musicbrainz.org", path: "/ws/2/recording/?fmt=json&limit=10&query=$q" })
+        .Spotify => {
+            let token = config.spotify
+            if token.is_empty() { return .None }
+            .Some(Endpoint { host: "api.spotify.com", path: "/v1/search?type=track&limit=10&q=$q", auth: "Authorization: Bearer $token" })
+        }
+        .SoundCloud => {
+            let token = config.cloud
+            if token.is_empty() { return .None }
+            .Some(Endpoint { host: "api.soundcloud.com", path: "/tracks?linked_partitioning=true&limit=10&q=$q", auth: "Authorization: OAuth $token" })
+        }
+        .Commons => .Some(Endpoint { host: "commons.wikimedia.org", path: "/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch=filetype%3Aaudio%20filelicense%3Acc-zero%20$q&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiextmetadatafilter=LicenseShortName" })
+        .AcoustID => {
+            let key = config.key
+            if key.is_empty() { return .None }
+            let exe = config.exe
+            if exe.len() < 4 || std.text.byte(exe,1) != 58 || !(std.text.byte(exe,2) == 92 || std.text.byte(exe,2) == 47) || std.text.lower(path_name(exe)) != "fpcalc.exe" { return .None }
+            let cmd = std.sys.command(exe)
+            cmd.args = ["-json", "-length", "120", j.path.clone()]
+            let output = (try std.sys.Process.run(cmd)).ok() ?? return .None
+            let v = std.json.Value.parse_bytes(output.stdout) ?? return .None
+            let fp = string_at(v,"fingerprint")
+            let duration = (v.get_view("duration") ?? return .None).as_f64() ?? return .None
+            if fp.is_empty() || duration < 1.0 { return .None }
+            .Some(Endpoint { host: "api.acoustid.org", path: "/v2/lookup?format=json&meta=recordings+releasegroups&client=${escaped(key)}&duration=${duration.to_u64()}&fingerprint=${escaped(fp)}" })
+        }
+    }
+}
+
+struct Cached { site: Site, query: str, data: Vec<u8>, at: u64 }
+
+priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) -> WebResult needs { Web, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if !j.visit.is_empty() {
+        return if Web.visit(j.visit) == 1 { WebResult {} } else { WebResult { error: "browser" } }
+    }
+    let download = !j.audio.is_empty()
+    let cacheable = !download && j.site != .AcoustID
+    let now = std.sys.Clock.now()
+    if cacheable {
+        for entry in cache {
+            if entry.site == j.site && entry.query == j.query && now - entry.at < 300_000_000_000 {
+                let result = web_results(j.site,entry.data)
+                result.cached = true
+                return result
+            }
+        }
+    }
+    let target = if download {
+        let path = audio_path(j.audio)
+        if j.site != .Commons || path.is_empty() { return WebResult { error: "source" } }
+        Endpoint { host: "upload.wikimedia.org", path }
+    } else {
+        endpoint(j,config) ?? return WebResult { error: "setup" }
+    }
+    let handle = 0u64
+    let length = 0u64
+    let status = Web.open(target.host,target.path,target.auth,mut handle,mut length)
+    if status != 200 { return WebResult { error: if status == 0 { "network" } else { "HTTP $status" } } }
+    defer Web.close(handle)
+    let max = if download { 64u64 * 1024 * 1024 } else { 2u64 * 1024 * 1024 }
+    if length > max { return WebResult { error: "size" } }
+    let block: Vec<u8> = Vec.filled(65536,0)
+    let data = std.bytes.Bytes.new()
+    let received = 0u64
+    let last = 0u64
+    loop {
+        if stop.len() > 0 { return WebResult { error: "quit" } }
+        let n = Web.read(handle,mut block)
+        if n < 0 { return WebResult { error: "network" } }
+        if n == 0 { break }
+        received += n.to_u64()
+        if received > max { return WebResult { error: "size" } }
+        data.push_bytes(block[..n.to_u64()])
+        if download && std.sys.Clock.now() - last >= 100_000_000 {
+            let _ = news.try_send(.Transfer { received, total: length })
+            last = std.sys.Clock.now()
+        }
+    }
+    if received == 0 || (length > 0 && received != length) { return WebResult { error: "incomplete" } }
+    let bytes = data.into_vec()
+    if download {
+        let lower = std.text.lower(j.audio)
+        let ext = if lower.ends_with(".wav") { "wav" } else if lower.ends_with(".flac") { "flac" } else { "mp3" }
+        let hash = hash_bytes(bytes)
+        let name = std.bytes.Bytes.new()
+        let digits = "0123456789abcdef"
+        for x in hash {
+            name.push_byte(std.text.byte(digits,x.to_u64()/16))
+            name.push_byte(std.text.byte(digits,x.to_u64()%16))
+        }
+        let file = std.path.join(dir,"${name.into_str_lossy()}.$ext")
+        let io = WebResult { error: "file" }
+        std.sys.Fs.make_dir_all(dir) ?? return io
+        if std.sys.Fs.exists(file) ?? true {
+            if (hash_file(file) ?? []) != hash { return io }
+        } else {
+            std.sys.Fs.write_atomic(file,bytes) ?? return io
+        }
+        return WebResult { file }
+    }
+    let result = web_results(j.site,bytes)
+    if cacheable && result.error.is_empty() {
+        if cache.len() >= 8 { let _ = try cache.remove(0) }
+        cache.push(Cached { site: j.site, query: j.query.clone(), data: bytes, at: now })
+    }
+    result
+}
+
+fn web_thread(config: Clients, dir: str, orders: std.sync.Channel<ToWeb>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) needs { Web, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let cache: Vec<Cached> = []
+    let last = 0u64
+    loop {
+        let order = (try orders.recv()).ok() ?? return
+        match move order {
+            .Quit => return
+            .Run(j) => {
+                if j.visit.is_empty() && j.audio.is_empty() {
+                    if std.sys.Clock.now() - last < 1_000_000_000 { std.sys.Clock.sleep(std.time.millis(1000)) }
+                    last = std.sys.Clock.now()
+                }
+                if stop.len() > 0 { return }
+                let _ = news.try_send(.Online(run_job(j,config,dir,mut cache,news,stop)))
+            }
+        }
+    }
+}

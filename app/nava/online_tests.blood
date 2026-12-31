@@ -1,0 +1,85 @@
+namespace nava
+
+test "search providers parse metadata without exposing streaming audio" {
+    assert escaped("آ &?") == "%D8%A2%20%26%3F"
+    let spotify = web_results(.Spotify, b"{\"tracks\":{\"items\":[{\"id\":\"a\",\"name\":\"One\",\"artists\":[{\"name\":\"Artist\"}],\"album\":{\"name\":\"A\"}}]}}")
+    assert spotify.hits.len() == 1 && spotify.hits[0].artist == "Artist"
+    assert spotify.hits[0].link == "https://open.spotify.com/track/a" && spotify.hits[0].audio.is_empty()
+    let cloud = web_results(.SoundCloud,b"{\"collection\":[{\"title\":\"T\",\"user\":{\"username\":\"Test\"},\"permalink_url\":\"https://example.org/foo\"}]}")
+    assert cloud.hits.len() == 1 && cloud.hits[0].link.is_empty() && cloud.hits[0].audio.is_empty()
+    let mb = web_results(.MusicBrainz,b"{\"recordings\":[{\"title\":\"Song\",\"artist-credit\":[{\"name\":\"Name\"}],\"releases\":[{\"id\":\"abc\",\"title\":\"Release\"}]}]}")
+    assert mb.hits[0].artist == "Name" && mb.hits[0].album == "Release" && mb.hits[0].cover.ends_with("/abc/front-250")
+    let fp = web_results(.AcoustID,b"{\"results\":[{\"recordings\":[{\"title\":\"Song\",\"artists\":[{\"name\":\"Name\"}]}]}]}")
+    assert fp.hits.len() == 1 && fp.hits[0].artist == "Name"
+    assert web_results(.Spotify,b"{}").error == "response"
+    assert web_results(.AcoustID,b"not JSON").error == "response"
+}
+
+test "Commons requires an explicit CC0 label, a supported audio file and the upload host" {
+    let reply = web_results(.Commons,b"{\"query\":{\"pages\":[{\"title\":\"File:A.wav\",\"imageinfo\":[{\"url\":\"https://upload.wikimedia.org/wikipedia/commons/a/A.wav\",\"mime\":\"audio/wav\",\"extmetadata\":{\"LicenseShortName\":{\"value\":\"CC0\"}}}]},{\"title\":\"File:B.wav\",\"imageinfo\":[{\"url\":\"https://upload.wikimedia.org/wikipedia/commons/b/B.wav\",\"mime\":\"audio/wav\",\"extmetadata\":{\"LicenseShortName\":{\"value\":\"CC BY\"}}}]}]}}")
+    assert reply.hits.len() == 1 && reply.hits[0].title == "File:A.wav"
+    assert audio_path("https://upload.wikimedia.org.example/wikipedia/commons/a.wav").is_empty()
+    assert audio_path("https://upload.wikimedia.org/wikipedia/commons/../a.wav").is_empty()
+    assert audio_path("https://upload.wikimedia.org/wikipedia/commons/a.exe").is_empty()
+}
+
+test "online is opt-in and the playback shortcut only fills the search box" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    s.browse.rows = [.Track(TrackRow { id: 2, artist: "Artist", title: "Title" })]
+    s.play_row(0)
+    on(mut s,.FindCurrent,mut cmds)
+    assert s.online.query == "Artist Title" && s.online.seq == 0
+    on(mut s,.WebSearch(.Spotify),mut cmds)
+    assert s.online.seq == 0
+    on(mut s,.ToggleOnline,mut cmds)
+    on(mut s,.WebSearch(.Spotify),mut cmds)
+    assert s.online.active.visit == "https://open.spotify.com/search/Artist%20Title"
+    s.hear(.Online(WebResult {}))
+    s.online.spotify = true
+    on(mut s,.WebSearch(.Spotify),mut cmds)
+    assert s.online.active.visit.is_empty() && s.online.active.site == .Spotify
+}
+
+test "failed transfers pause a deduplicated queue and retry before the next file" {
+    let o = Online { enabled: true, hits: [Hit { audio: "one" }, Hit { audio: "two" }] }
+    o.download(0)
+    o.download(0)
+    o.download(1)
+    o.download(1)
+    assert o.busy && o.waiting.len() == 1 && o.seq == 1
+    o.finish(WebResult { error: "network" })
+    assert !o.busy && o.waiting.len() == 1
+    o.retry()
+    assert o.active.audio == "one" && o.seq == 2
+    o.finish(WebResult { file: "one.wav" })
+    assert o.active.audio == "two" && o.seq == 3
+    o.finish(WebResult { file: "two.wav" })
+    assert o.files.len() == 2 && !o.busy && o.waiting.is_empty()
+}
+
+test "metadata can only be applied to the original inbox draft" {
+    let s = State {}
+    s.online.draft = 7
+    s.online.hits = [Hit { title: "Matched", artist: "Name" }]
+    s.inbox.selected = 9
+    s.inbox.draft.album = "Keep"
+    s.apply_hit(0)
+    assert !s.inbox.draft_dirty
+    s.inbox.selected = 7
+    s.apply_hit(0)
+    assert s.inbox.draft_dirty && s.inbox.draft.title == "Matched" && s.inbox.draft.album == "Keep"
+    assert s.inbox.approve_seq == 0 && s.inbox.edit_seq == 0
+}
+
+test "old settings default to offline and language changes retain explicit opt-in" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/prefs")?
+        std.sys.Fs.write_atomic(settings_path("/prefs"),"{\"lang\":\"fa\"}")?
+        let old = load_saved("/prefs")
+        assert old.lang == "fa" && !old.online
+        save_saved("/prefs",Saved { lang: "fa", online: true })
+        save_lang("/prefs",.En)
+        assert load_saved("/prefs").online
+    }
+}
