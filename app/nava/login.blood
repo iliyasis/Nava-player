@@ -1,0 +1,117 @@
+/// Spotify authorization code + PKCE. No streaming scopes or client secret.
+namespace nava
+
+const CALLBACK: str = "http://127.0.0.1:8897/login"
+
+priv fn returned_code(line: str, nonce: str) -> Option<str> {
+    let words = line.split(" ")
+    if words.len() != 3 || words[0] != "GET" || !words[1].starts_with("/login?") { return .None }
+    let code = ""
+    let state = ""
+    let denied = false
+    let query = words[1][7..].clone()
+    for pair in query.split("&") {
+        let at = pair.find("=") ?? continue
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value,pair[at+1..])
+        match pair[..at] {
+            "state" => { if !state.is_empty() { return .None }; state = value }
+            "code" => { if !code.is_empty() { return .None }; code = value }
+            "error" => { denied = true }
+            _ => {}
+        }
+    }
+    if state != nonce { return .None }
+    if denied { return .Some("") }
+    if code.is_empty() { return .None }
+    .Some(code)
+}
+
+priv fn browser_request(fd: std.os.Fd, nonce: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let poll = std.sys.Poll.open() ?? return .None
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll,fd.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable)) ?? return .None
+    let events: Vec<std.sys.PollEvent> = []
+    let data = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while data.len() < 16384 {
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        if (std.sys.Poll.wait(mut poll,mut events,.Some(until-now)) ?? 0) == 0 { return .None }
+        if (std.sys.Net.recv_upto(fd,mut data,4096) ?? 0) == 0 { return .None }
+        if std.bytes.find(data,0,data.len(),b"\r\n\r\n") < data.len() { break }
+    }
+    let line = std.text.from_utf8_lossy(data.view_range(0,std.bytes.find(data,0,data.len(),b"\r\n")))
+    let answer = returned_code(line,nonce)
+    let _ = try std.sys.Net.send(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Nava to check sign-in.")
+    answer
+}
+
+priv fn login_code(url: str, nonce: str, stop: std.sync.Channel<bool>) -> Option<str> needs { Web, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(8897),std.sys.ListenOptions {}) ?? return .None
+    defer std.sys.Net.close_quiet(move listener)
+    let poll = std.sys.Poll.open() ?? return .None
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll,listener.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable)) ?? return .None
+    if Web.visit(url) == 0 { return .None }
+    let events: Vec<std.sys.PollEvent> = []
+    let until = std.sys.Clock.now() + 180_000_000_000
+    while std.sys.Clock.now() < until && stop.len() == 0 {
+        if (std.sys.Poll.wait(mut poll,mut events,.Some(250_000_000)) ?? return .None) == 0 { continue }
+        let fd = std.sys.Net.accept(listener) ?? continue
+        let result = browser_request(fd,nonce)
+        std.sys.Net.close_quiet(move fd)
+        if result is .Some(_) { return result }
+    }
+    .None
+}
+
+fn spotify_ready(mut c: Clients, stop: std.sync.Channel<bool>) -> bool needs { Web, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } {
+    if !c.spotify.is_empty() && (c.expires == 0 || std.sys.Clock.now() < c.expires) { return true }
+    if c.client.len() != 32 { return false }
+    let id = escaped(c.client)
+    let form = ""
+    if c.refresh.is_empty() {
+        let verifier = std.enc.base64_str(std.sys.Random.bytes(48) ?? return false,.UrlNoPad)
+        let nonce = std.enc.base64_str(std.sys.Random.bytes(24) ?? return false,.UrlNoPad)
+        let challenge = std.enc.base64_str(std.crypto.sha256(verifier),.UrlNoPad)
+        let redirect = escaped(CALLBACK)
+        let url = "https://accounts.spotify.com/authorize?client_id=$id&response_type=code&redirect_uri=$redirect&code_challenge_method=S256&code_challenge=$challenge&state=$nonce"
+        let code = login_code(url,nonce,stop) ?? return false
+        if code.is_empty() { return false }
+        form = "client_id=$id&grant_type=authorization_code&redirect_uri=$redirect&code_verifier=$verifier&code=${escaped(code)}"
+    } else {
+        form = "client_id=$id&grant_type=refresh_token&refresh_token=${escaped(c.refresh)}"
+    }
+    let handle = 0u64
+    let length = 0u64
+    let status = Web.open("accounts.spotify.com","/api/token","Content-Type: application/x-www-form-urlencoded",form,mut handle,mut length)
+    if status != 200 {
+        if status == 400 { c.refresh = "" }
+        return false
+    }
+    defer Web.close(handle)
+    let buf: Vec<u8> = Vec.filled(4096,0)
+    let data = std.bytes.Bytes.new()
+    while data.len() < 65536 {
+        let n = Web.read(handle,mut buf)
+        if n < 0 { return false }
+        if n == 0 { break }
+        data.push_bytes(buf[..n.to_u64()])
+    }
+    let json = std.json.Value.parse_bytes(data.into_vec()) ?? return false
+    c.spotify = string_at(json,"access_token")
+    let refresh = string_at(json,"refresh_token")
+    if !refresh.is_empty() { c.refresh = refresh }
+    let seconds = (json.get_view("expires_in") ?? return false).as_u64() ?? return false
+    c.expires = std.sys.Clock.now() + std.num.min(seconds,3600) * 950_000_000
+    !c.spotify.is_empty()
+}
+
+test "Spotify callback matches the loopback route and single-use state" {
+    assert (returned_code("GET /login?state=ok&code=a%2Bb HTTP/1.1","ok") ?? "") == "a+b"
+    assert returned_code("GET /login?code=abc&state=no HTTP/1.1","ok") is .None
+    assert returned_code("GET /login?state=ok&state=ok&code=a HTTP/1.1","ok") is .None
+    assert returned_code("GET /other?state=ok&code=a HTTP/1.1","ok") is .None
+    assert (returned_code("GET /login?state=ok&error=denied HTTP/1.1","ok") ?? "bad").is_empty()
+}

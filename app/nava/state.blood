@@ -161,6 +161,7 @@ pub struct State {
     pub player: PlayerState = PlayerState {}
     pub lists: Lists = Lists {}
     pub picks: Picks = Picks {}
+    pub online: Online = Online {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -557,6 +558,11 @@ pub fn State.set_volume(mut s: State, raw: f32) {
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
         .Lists(reply) => s.lists.receive(move reply)
+        .Online(result) => s.online.finish(move result)
+        .Transfer { received, total } => {
+            s.online.received = received
+            s.online.total = total
+        }
         .Picks(reply) => {
             if reply.req != s.picks.req { return }
             s.picks.busy = false

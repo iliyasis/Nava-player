@@ -2,7 +2,27 @@
 
 Nava is an offline-first music player for Windows, written in [Blood](https://blood-lang.org) 0.0.23. It is the rewrite of Bloodify on the same architecture: a pure model with `state` / `on` / `draw`, and threads that talk only through channels.
 
-**Status: offline recommendations.** Home shows up to eight tracks and a reason for each. Clicking a suggestion replaces the queue with that one track. Library and search queue the current page; Playlists queues the entire list. Navigating away or editing the list preserves the queue.
+Home shows up to eight tracks and a reason for each. Clicking a suggestion replaces the queue with that one track. Library and search queue the current page; Playlists queues the entire list. Navigating away or editing the list preserves the queue.
+
+## Optional online tools
+
+Online tools default to off. Enable them in Downloads or Settings. Nava saves that choice alongside the interface language. Enabling the tools makes no request. Searches send the entered terms to the selected provider. **Find online** fills the search field from the current track. During playback, the artist shortcut runs a Commons search only when clicked.
+
+Set any required environment variables before starting Nava. Keep tokens out of source control. These are optional:
+
+| Provider | Setup and behavior |
+| --- | --- |
+| MusicBrainz | Search without credentials. In Inbox, click MusicBrainz to search using the selected artist and title. |
+| Spotify | Set `NAVA_SPOTIFY_CLIENT_ID` to your own app's client ID and register `http://127.0.0.1:8897/login` as its redirect URI. The first search opens Spotify's authorization page with PKCE. The local listener waits up to three minutes. Access and refresh tokens stay in memory until exit. An existing `NAVA_SPOTIFY_TOKEN` can also be used. Without either setting the button opens browser search. |
+| SoundCloud | Supply `NAVA_SOUNDCLOUD_TOKEN` as an OAuth access token for internal search, or use browser search. |
+| AcoustID | Set `NAVA_ACOUSTID_KEY` and `NAVA_FPCALC` (absolute path to a trusted `fpcalc.exe`). From Inbox, click AcoustID to generate a local fingerprint and submit it with duration. No audio file is uploaded. |
+| Wikimedia Commons | No credentials. Search audio in the CC-Zero category. Results must also have a CC0 license label, an audio MIME type and a direct WAV, FLAC or MP3 URL on the Commons upload host. |
+
+**Use in draft** applies the chosen title, artist and album to the same pending import. Review before saving or approving. **Cover** requests an in-app preview of a square JPEG or PNG (up to 4 MiB, 4096 pixels per side). Use the adjacent browser button for redirected images, including Cover Art Archive links. Nava does not embed artwork or change tags. Spotify and SoundCloud searches provide metadata and links only.
+
+**Download CC0** starts one transfer and accepts up to ten waiting items. Progress is shown in percent or KiB. Retry repeats a failed request; Dismiss advances to the next item. A successful transfer is checked with the local decoder and kept in `<HOME>/Downloads/<content hash>/`. Click **Review** to stage it in Inbox. Closing Nava discards the session queue and result list; completed files can be staged again from that directory.
+
+`online.blood` runs on a worker, using WinHTTP with HTTPS, timeouts, redirects disabled, a 2 MiB response cap for metadata and a 64 MiB cap per audio file. It keeps eight successful search responses in memory for up to five minutes. Fingerprint results are excluded. There is no background search, automatic download or telemetry.
 
 `recommender.blood` stores the last 20 track IDs that reached playback end in `meta` under `recent.v1`. Clear listening history on Home resets that record. Suggestions still use the current selection after clearing. The library thread scans the catalog in batches of 256, excludes the selected track and scores artist, album within artist, composer and genre matches. The five latest history entries contribute with increasing weight, and recently played candidates receive a penalty. Higher track IDs win ties, including when there is no history or current selection. No network or audio analysis is involved.
 
@@ -30,7 +50,7 @@ The library thread owns the SQLite + FTS5 catalog, answers browse and search req
 - `fonts/`: Vazirmatn Regular, Medium, SemiBold and Bold, under the SIL Open Font License 1.1 (`Vazirmatn-OFL.txt`).
 - `sound` (package): tag reader extended in this branch with genre, composer and label for ID3 (including TXXX keys), MP4, FLAC and WAV INFO.
 
-`main.blood` starts the library and player threads alongside the window. `player.blood` owns the decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. Workers and the visualizer are planned.
+`main.blood` starts the library, player and online worker alongside the window. `player.blood` owns the playback decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. The visualizer is planned.
 
 `--play PATH [--silent]` plays one local file without opening the catalog. Silent mode drives the decoder and speaker buffer without an output device. Exit codes: 0 for completion, 1 for playback failure, 2 for invalid arguments.
 

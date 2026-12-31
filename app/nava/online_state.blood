@@ -1,0 +1,113 @@
+namespace nava
+
+pub struct Online {
+    pub preview: str = ""
+    pub pixels: Vec<u8> = []
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub enabled: bool = false
+    pub spotify: bool = false
+    pub cloud: bool = false
+    pub fingerprint: bool = false
+    pub query: str = ""
+    pub active: Job = Job {}
+    pub busy: bool = false
+    pub seq: u64 = 0
+    pub waiting: Vec<Job> = []
+    pub files: Vec<str> = []
+    pub titles: Vec<str> = []
+    pub hits: Vec<Hit> = []
+    pub error: str = ""
+    pub searched: bool = false
+    pub cached: bool = false
+    pub draft: u64 = 0
+    pub received: u64 = 0
+    pub total: u64 = 0
+}
+
+fn copy_job(j: Job) -> Job {
+    Job { site: j.site, query: j.query.clone(), path: j.path.clone(), visit: j.visit.clone(), audio: j.audio.clone(), draft: j.draft, image: j.image.clone() }
+}
+
+fn Online.start(mut o: Online, move j: Job) {
+    if !o.enabled { return }
+    o.active = j
+    o.seq += 1
+    o.busy = true
+    o.received = 0
+    o.total = 0
+    o.error = ""
+}
+
+fn Online.search(mut o: Online, site: Site, draft: u64, path: str) {
+    if !o.enabled || o.busy || (site != .AcoustID && o.query.trim().is_empty()) { return }
+    if (site == .Spotify && !o.spotify) || (site == .SoundCloud && !o.cloud) {
+        let q = escaped(o.query.trim())
+        o.start(Job { visit: if site == .Spotify { "https://open.spotify.com/search/$q" } else { "https://soundcloud.com/search/sounds?q=$q" } })
+        return
+    }
+    o.hits = []
+    o.preview = ""
+    o.searched = false
+    o.cached = false
+    o.draft = draft
+    o.start(Job { site, query: o.query.trim().clone(), path: path.clone(), draft })
+}
+
+fn Online.visit(mut o: Online, i: u64, cover: bool) {
+    if o.busy || i >= o.hits.len() { return }
+    let url = if cover { o.hits[i].cover.clone() } else { o.hits[i].link.clone() }
+    if !url.is_empty() { o.start(Job { visit: url }) }
+}
+
+fn Online.download(mut o: Online, i: u64) {
+    if i >= o.hits.len() || o.hits[i].audio.is_empty() || o.waiting.len() >= 10 { return }
+    let h = o.hits[i]
+    let job = Job { site: .Commons, query: h.title.clone(), audio: h.audio.clone() }
+    if o.busy {
+        if o.active.audio == job.audio { return }
+        for j in o.waiting { if j.audio == job.audio { return } }
+        o.waiting.push(job)
+    } else { o.start(job) }
+}
+
+fn Online.retry(mut o: Online) {
+    if !o.busy && !o.error.is_empty() { o.start(copy_job(o.active)) }
+}
+
+fn Online.finish(mut o: Online, move r: WebResult) {
+    o.busy = false
+    o.error = r.error
+    if !o.error.is_empty() { return }
+    if !r.pixels.is_empty() {
+        o.pixels = r.pixels
+        o.preview = o.active.image.clone()
+    } else if !r.file.is_empty() {
+        if !o.files.contains(r.file) {
+            o.files.push(r.file)
+            o.titles.push(o.active.query.clone())
+        }
+    } else if o.active.visit.is_empty() {
+        o.hits = r.hits
+        o.cached = r.cached
+        o.searched = true
+    }
+    o.advance()
+}
+
+fn Online.advance(mut o: Online) {
+    o.error = ""
+    if !o.waiting.is_empty() {
+        let next = (try o.waiting.remove(0)).ok() ?? return
+        o.start(next)
+    }
+}
+
+fn State.apply_hit(mut s: State, i: u64) {
+    if s.inbox.busy || s.online.draft == 0 || s.online.draft != s.inbox.selected || i >= s.online.hits.len() { return }
+    let h = s.online.hits[i]
+    if !h.title.is_empty() { s.inbox.draft.title = h.title.clone() }
+    if !h.artist.is_empty() { s.inbox.draft.artist = h.artist.clone() }
+    if !h.album.is_empty() { s.inbox.draft.album = h.album.clone() }
+    s.inbox.draft_dirty = true
+    s.go(.Inbox)
+}

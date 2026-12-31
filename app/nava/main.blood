@@ -161,15 +161,23 @@ fn install_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, 
 }
 
 /// Runs the whole application. `home` is the folder Nava keeps its files in.
-pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock } {
+pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, Web, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let dir = data_dir(home)
     std.sys.Fs.make_dir_all(dir.clone()) ?? {}
     let lang = initial_lang(dir.clone())
+    let config = clients()
+    let spotify = !config.spotify.is_empty() || !config.client.is_empty()
+    let cloud = !config.cloud.is_empty()
+    let fingerprint = !config.exe.is_empty() && !config.key.is_empty()
 
     let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move orders)
     let player_orders: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move player_orders)
+    let web: std.sync.Channel<ToWeb> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move web)
+    let stop: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move stop)
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move news)
     let out: u8 = 0
@@ -177,15 +185,25 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
     scope {
         let t = fork { library_thread(dir.clone(), orders, news) }
         let pd = fork { player_thread(player_orders, news, false) }
+        let net = fork { provide { std.sys.SystemProcess, Web } {
+            web_thread(Clients { spotify: config.spotify.clone(), cloud: config.cloud.clone(), key: config.key.clone(),
+                exe: config.exe.clone(), client: config.client.clone() },std.path.join(dir,"Downloads"),web,news,stop)
+        } }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         install_fonts(mut r)
 
         let s = State { lang: lang }
+        s.online.enabled = load_saved(dir).online
+        let last_enabled = s.online.enabled
+        s.online.spotify = spotify
+        s.online.cloud = cloud
+        s.online.fingerprint = fingerprint
         let last_lang = lang
         let sent_req: u64 = 0
         let sent_lists: u64 = 0
         let sent_picks: u64 = 0
+        let sent_web = 0u64
         let sent_inbox: u64 = 0
         let sent_stage: u64 = 0
         let sent_edit: u64 = 0
@@ -217,6 +235,10 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
             // A pure state change that bumps `browse.req` becomes one order to the library
             // thread. Old answers stay harmless: `hear` drops any page but the newest.
+            if s.online.seq != sent_web {
+                let _ = web.try_send(.Run(copy_job(s.online.active)))
+                sent_web = s.online.seq
+            }
             if s.lists.req != sent_lists {
                 let _ = orders.try_send(.Lists(s.lists.request()))
                 sent_lists = s.lists.req
@@ -310,6 +332,13 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             let _ = news.drain(mut got)
             if !got.is_empty() {
                 for x in move got { s.hear(move x) }
+                if !s.online.pixels.is_empty() {
+                    let pixels = std.mem.replace(mut s.online.pixels, [])
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        if !s.online.image.is_none() { w.release_image(s.online.image) }
+                        s.online.image = w.upload_image(pixels,192,192)
+                    }
+                }
                 r.invalidate(ui.app.MAIN)
             }
             if s.picks.req != sent_picks {
@@ -319,16 +348,23 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
             // A language click changes the model at once; the folder remembers it beside the
             // window loop so `on` stays pure.
-            if s.lang != last_lang {
-                save_lang(dir.clone(), s.lang)
+            if s.lang != last_lang || s.online.enabled != last_enabled {
+                save_saved(dir, Saved { lang: s.lang.code().clone(), online: s.online.enabled })
                 last_lang = s.lang
+                last_enabled = s.online.enabled
             }
         }
 
         let _ = orders.try_send(.Quit)
         let _ = player_orders.try_send(.Quit)
+        let _ = stop.try_send(true)
+        let _ = web.try_send(.Quit)
+        let _ = net.join()
         let _ = t.join()
         let _ = pd.join()
+        if !s.online.image.is_none() {
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.online.image) }
+        }
         r.quit_requested()
     }
     out
@@ -537,7 +573,7 @@ fn play_cli(path: str, silent: bool) -> u8 needs { sound.Mac, std.sys.Clock, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac, Web } {
         let args = std.os.args()
         if !args.is_empty() {
             if args[0] == "--probe" {
@@ -609,7 +645,7 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (recommender)\n")
+                say("nava 0.1.0-dev (online intelligence)\n")
                 return 0
             }
             say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")

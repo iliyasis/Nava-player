@@ -4,6 +4,19 @@ namespace nava
 
 /// Messages that come from the window itself.
 pub enum Msg {
+    WebQuery(str)
+    ToggleOnline
+    SkipWeb
+    WebSearch(Site)
+    FindCurrent
+    RelatedAudio
+    FindDraft(Site)
+    UseHit(u64)
+    VisitHit(u64,bool)
+    Preview(u64)
+    GetAudio(u64)
+    RetryWeb
+    ReviewFile(u64)
     PlayPick(u64)
     ClearHistory
     ListName(str)
@@ -55,6 +68,50 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
+        .WebQuery(text) => { s.online.query = text }
+        .ToggleOnline => if !s.online.busy {
+            s.online.enabled = !s.online.enabled
+            s.online.waiting = []
+            s.online.error = ""
+        }
+        .SkipWeb => if !s.online.busy && !s.online.error.is_empty() {
+            s.online.advance()
+        }
+        .WebSearch(site) => s.online.search(site,0,"")
+        .RelatedAudio => {
+            if s.online.enabled && !s.online.busy && s.player.current() is .Some(tr) {
+                s.online.query = tr.artist.clone()
+                s.online.search(.Commons,0,"")
+            }
+        }
+        .FindCurrent => {
+            if s.player.current() is .Some(tr) {
+                s.online.query = "${tr.artist} ${tr.title}"
+                s.go(.Downloads)
+            }
+        }
+        .FindDraft(site) => {
+            if s.inbox.selected > 0 && !s.online.busy {
+                s.online.query = "${s.inbox.draft.artist} ${s.inbox.draft.title}"
+                s.online.search(site,s.inbox.selected,s.inbox.draft.source_path)
+                s.go(.Downloads)
+            }
+        }
+        .UseHit(i) => s.apply_hit(i)
+        .VisitHit(i,cover) => s.online.visit(i,cover)
+        .Preview(i) => if !s.online.busy && i < s.online.hits.len() && !s.online.hits[i].cover.is_empty() {
+            s.online.start(Job { image: s.online.hits[i].cover.clone() })
+        }
+        .GetAudio(i) => s.online.download(i)
+        .RetryWeb => s.online.retry()
+        .ReviewFile(i) => {
+            if i < s.online.files.len() && !s.inbox.staging {
+                s.inbox.source = s.online.files[i].clone()
+                s.inbox.dest = ""
+                s.go(.Inbox)
+                s.stage_import()
+            }
+        }
         .PlayPick(id) => s.play_pick(id)
         .ClearHistory => {
             s.picks.finished = []

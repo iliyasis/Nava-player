@@ -33,6 +33,25 @@ pub enum Key {
     NotePlaylists
     NoteInbox
     NoteDownloads
+    WebEnable
+    WebDisable
+    WebHint
+    WebQuery
+    WebVisit
+    WebCover
+    WebDownload
+    WebReview
+    WebApply
+    WebEmpty
+    WebFailed
+    WebRetry
+    WebSkip
+    WebCache
+    WebCurrent
+    WebSetup
+    WebWorking
+    WebQueue
+    WebBrowser
     NoteSettings
     NotBuiltYet
     GateTitle
@@ -56,6 +75,8 @@ pub enum Key {
     PicksEmpty
     PicksFailed
     PickArtist
+    PickAlbumArtist
+    WebRelated
     PickAlbum
     PickGenre
     PickComposer
@@ -317,6 +338,25 @@ fn en(k: Key) -> str {
         .PagePlaylists => "Playlists"
         .PageInbox => "Inbox"
         .PageDownloads => "Downloads"
+        .WebEnable => "Enable online tools"
+        .WebDisable => "Disable online tools"
+        .WebHint => "Search sends your query to the chosen provider. AcoustID sends a fingerprint and duration. Commons downloads require a click and Inbox review."
+        .WebQuery => "Artist or track title"
+        .WebVisit => "Open"
+        .WebCover => "Cover"
+        .WebDownload => "Download CC0"
+        .WebReview => "Review"
+        .WebApply => "Use in draft"
+        .WebEmpty => "No matching results."
+        .WebFailed => "Request failed"
+        .WebRetry => "Retry"
+        .WebSkip => "Dismiss"
+        .WebCache => "Cached results"
+        .WebCurrent => "Find online"
+        .WebSetup => "Internal search: NAVA_SPOTIFY_CLIENT_ID and NAVA_SOUNDCLOUD_TOKEN. Fingerprints: NAVA_FPCALC and NAVA_ACOUSTID_KEY. Set these environment variables and restart Nava."
+        .WebWorking => "Working…"
+        .WebQueue => "Queued"
+        .WebBrowser => "browser"
         .PageSettings => "Settings"
         .NoteHome => "Your music, on your machine. No account, no telemetry, no network required."
         .NoteLibrary => "Browse tracks, albums, artists, genres, years, labels, composers, formats and folders from the local catalog."
@@ -346,6 +386,8 @@ fn en(k: Key) -> str {
         .PicksEmpty => "Add more tracks through Inbox to see suggestions."
         .PicksFailed => "Could not update suggestions or listening history."
         .PickArtist => "Same artist"
+        .PickAlbumArtist => "Same album artist"
+        .WebRelated => "Search CC0 audio for this artist"
         .PickAlbum => "Same album"
         .PickGenre => "Same genre"
         .PickComposer => "Same composer"
@@ -491,6 +533,25 @@ fn fa(k: Key) -> str {
         .PagePlaylists => "پلی‌لیست‌ها"
         .PageInbox => "صندوق ورودی"
         .PageDownloads => "دانلودها"
+        .WebEnable => "فعال کردن ابزارهای آنلاین"
+        .WebDisable => "غیرفعال کردن ابزارهای آنلاین"
+        .WebHint => "عبارت جست‌وجو به سرویس انتخابی فرستاده می‌شود. برای AcoustID اثر انگشت صوتی و مدت آهنگ ارسال می‌شود. دانلود از ویکی‌مدیا با انتخاب شما و بررسی در ورودی انجام می‌شود."
+        .WebQuery => "نام هنرمند یا آهنگ"
+        .WebVisit => "باز کردن"
+        .WebCover => "جلد"
+        .WebDownload => "دانلود CC0"
+        .WebReview => "بررسی"
+        .WebApply => "اعمال در پیش‌نویس"
+        .WebEmpty => "نتیجه‌ای پیدا نشد."
+        .WebFailed => "درخواست ناموفق بود"
+        .WebRetry => "تلاش دوباره"
+        .WebSkip => "رد کردن"
+        .WebCache => "نتایج ذخیره‌شده"
+        .WebCurrent => "جست‌وجوی آنلاین"
+        .WebSetup => "برای جست‌وجوی داخلی متغیرهای محیطی NAVA_SPOTIFY_CLIENT_ID و NAVA_SOUNDCLOUD_TOKEN و برای شناسایی آهنگ NAVA_FPCALC و NAVA_ACOUSTID_KEY را تنظیم کنید و نوا را دوباره اجرا کنید."
+        .WebWorking => "در حال انجام…"
+        .WebQueue => "در صف"
+        .WebBrowser => "مرورگر"
         .PageSettings => "تنظیمات"
         .NoteHome => "موسیقی‌ات، روی دستگاه خودت. بدون حساب کاربری، بدون ردیابی، بدون نیاز به شبکه."
         .NoteLibrary => "آهنگ‌ها، آلبوم‌ها، هنرمندان، سبک‌ها، سال‌ها، ناشران، آهنگسازان، قالب‌ها و پوشه‌ها را از کاتالوگ محلی مرور کنید."
@@ -520,6 +581,8 @@ fn fa(k: Key) -> str {
         .PicksEmpty => "برای دیدن پیشنهادها، از بخش ورودی آهنگ‌های بیشتری اضافه کنید."
         .PicksFailed => "به‌روزرسانی پیشنهادها یا سابقهٔ شنیدن ممکن نشد."
         .PickArtist => "از همین هنرمند"
+        .PickAlbumArtist => "هنرمند آلبوم مشترک"
+        .WebRelated => "جست‌وجوی صدای CC0 برای این هنرمند"
         .PickAlbum => "از همین آلبوم"
         .PickGenre => "در همین سبک"
         .PickComposer => "از همین آهنگساز"
@@ -666,11 +729,16 @@ test "every key has text in both languages" {
         Key.SectionLibrary, Key.SectionWork,
         Key.PageHome, Key.PageLibrary, Key.PagePlaylists, Key.PageInbox, Key.PageDownloads, Key.PageSettings,
         Key.NoteHome, Key.NoteLibrary, Key.NotePlaylists, Key.NoteInbox, Key.NoteDownloads, Key.NoteSettings,
+        Key.WebEnable, Key.WebDisable, Key.WebHint, Key.WebQuery, Key.WebVisit, Key.WebCover,
+        Key.WebDownload, Key.WebReview, Key.WebApply, Key.WebEmpty, Key.WebFailed,
+        Key.WebRetry, Key.WebSkip, Key.WebCache, Key.WebCurrent, Key.WebSetup, Key.WebWorking,
+        Key.WebQueue, Key.WebBrowser,
         Key.NotBuiltYet, Key.GateTitle, Key.GateSub, Key.Checking, Key.Ready, Key.NeedsAttention, Key.GateWait,
         Key.FactEngine, Key.FactFts, Key.FactTrack, Key.FactResult, Key.FtsWorking, Key.FtsMissing, Key.DetailReady,
         Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.PicksTitle, Key.PicksClear,
         Key.PicksEmpty, Key.PicksFailed, Key.PickArtist, Key.PickAlbum, Key.PickGenre,
         Key.PickComposer, Key.PickHistory, Key.PickDiscover,
+        Key.PickAlbumArtist, Key.WebRelated,
         Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
         Key.FacetTracks, Key.FacetAlbums, Key.FacetArtists, Key.FacetAlbumArtists, Key.FacetGenres,
         Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,

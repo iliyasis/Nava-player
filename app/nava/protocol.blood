@@ -308,6 +308,8 @@ pub enum ToLibrary {
 
 /// News from the library thread to the window. The window applies it to its own state.
 pub enum News {
+    Online(WebResult)
+    Transfer { received: u64, total: u64 }
     Picks(PickReply)
     Lists(ListReply)
     Catalog { ok: bool, fts: bool, tracks: u64, sqlite: str, detail: str }

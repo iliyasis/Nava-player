@@ -13,7 +13,7 @@ pub struct PickRequest {
 }
 
 @derive(Copy)
-pub enum Reason { Artist, Genre, Album, Composer, History, Discover }
+pub enum Reason { Artist, AlbumArtist, Genre, Album, Composer, History, Discover }
 
 pub struct Pick {
     pub track: TrackRow
@@ -67,12 +67,13 @@ fn State.play_pick(mut s: State, id: u64) {
     }
 }
 
-struct Tags { artist: str, genre: str, album: str, composer: str }
+struct Tags { artist: str, album_artist: str, genre: str, album: str, composer: str, year: u64 }
 
 priv fn tags_for(t: TrackRow) -> Tags {
     Tags {
         artist: std.text.lower(t.artist.trim()), genre: std.text.lower(t.genre.trim()),
         album: std.text.lower(t.album.trim()), composer: std.text.lower(t.composer.trim()),
+        album_artist: std.text.lower(t.album_artist.trim()), year: t.year,
     }
 }
 
@@ -84,8 +85,16 @@ priv fn affinity(a: Tags, b: Tags) -> (u64, Reason) {
     if !a.artist.is_empty() && a.artist == b.artist {
         score += 6
         why = .Artist
-        if !a.album.is_empty() && a.album == b.album { score += 2; why = .Album }
+    } else if !a.album_artist.is_empty() && a.album_artist == b.album_artist {
+        score += 5
+        why = .AlbumArtist
     }
+    if (why is .Artist || why is .AlbumArtist) && !a.album.is_empty() && a.album == b.album {
+        score += 2
+        why = .Album
+    }
+    // Use recording era only to break ties between otherwise related tracks.
+    if score > 0 && a.year > 0 && b.year > 0 && std.num.max(a.year,b.year) - std.num.min(a.year,b.year) <= 2 { score += 1 }
     (score, why)
 }
 
@@ -163,6 +172,14 @@ fn Catalog.recommend(mut c: Catalog, q: PickRequest) -> PickReply needs { std.sy
         }
         reply
     } catch { e => bad }
+}
+
+test "album artist links collaborations and era alone never counts as a match" {
+    let a = tags_for(TrackRow { artist: "A", album_artist: "Band", year: 2001 })
+    let (score, reason) = affinity(a,tags_for(TrackRow { artist: "B", album_artist: "band", year: 2002 }))
+    assert score == 6 && reason is .AlbumArtist
+    let (none, _) = affinity(a,tags_for(TrackRow { year: 2001 }))
+    assert none == 0
 }
 
 test "recommendations use the current track, ignore blanks and keep a stable top eight" {
