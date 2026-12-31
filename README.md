@@ -12,7 +12,7 @@ In Playlists, enter a unique name and click Create. Leave the search field blank
 
 The library thread owns the catalog (SQLite with FTS5 through pure-Blood `bsqlite`), answers browse, search and inbox requests over channels, reads real tags through `sound` plus conservative filename/folder hints, scores candidate confidence, and shows a review queue. The Inbox page stages a folder or single audio file, lets a reviewer edit metadata, reject a candidate (source untouched), or approve it as a Copy or Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Approval re-hashes the source and refuses changed, missing, untitled or duplicate files; content hashes also drive duplicate warnings and idempotent staging. The Library page lists Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders, opens any group to its tracks, pages results, keeps an Unknown group for empty fields, and has a local full-text search bar with prefix terms and field filters (`title:`, `artist:`, `album_artist:`, `album:`, `genre:`, `label:`, `composer:`) in both English and Persian.
 
-Still planned: tag write-back and the visualizer. Drag-and-drop onto the window is not wired yet because `ui`/`ui.app` exposes no file-drop event; staging is via the Inbox path fields and the CLI. The earlier Bloodify app remains under `app/bloodify` for reference while the rewrite is in progress.
+The Player page includes queue editing, shuffle and repeat, a ten-band equalizer, lyrics and a live spectrum. Drop files or folders onto the Windows window to stage them for Inbox review. File tag write-back is still planned. The earlier Bloodify app remains under `app/bloodify` for reference.
 
 ## Build (Windows)
 

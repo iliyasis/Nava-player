@@ -50,7 +50,16 @@ The library thread owns the SQLite + FTS5 catalog, answers browse and search req
 - `fonts/`: Vazirmatn Regular, Medium, SemiBold and Bold, under the SIL Open Font License 1.1 (`Vazirmatn-OFL.txt`).
 - `sound` (package): tag reader extended in this branch with genre, composer and label for ID3 (including TXXX keys), MP4, FLAC and WAV INFO.
 
-`main.blood` starts the library, player and online worker alongside the window. `player.blood` owns the playback decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. The visualizer is planned.
+`main.blood` starts the library, player, online worker and spectrum thread alongside the window. `player.blood` owns the playback decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. The player buffers the next file on the same speaker and switches the displayed track when the speaker reaches its first frame. Slow opens or decoder delays can still interrupt playback.
+
+### Player controls
+
+- On Home and Player, Space toggles playback and Left/Right seek five seconds. Ctrl+Space toggles playback and Ctrl+Left/Right select the previous/next track. Windows media commands are handled when delivered to the window.
+- Shuffle changes the upcoming order. Toggle again to restore the original order. Moving or removing a row commits the current order and disables shuffle. Changing modes or editing the queue reloads the track at its last reported position and can briefly interrupt audio.
+- Equalizer offers 12 presets, ten bands and preamp controls. Queue, EQ and repeat settings last for this session.
+- Lyrics uses embedded timestamps or a matching UTF-8 `.lrc` file up to 512 KiB. Click a timed line to seek. Square embedded JPEG/PNG artwork uses the same limits as online previews.
+- Spectrum analyzes audio on a CPU worker while the panel is open and draws 32 bars through the UI renderer.
+- Drop files or folders into the window to stage them sequentially in Copy mode. Review each import before approval. This does not edit tags in the source files.
 
 `--play PATH [--silent]` plays one local file without opening the catalog. Silent mode drives the decoder and speaker buffer without an output device. Exit codes: 0 for completion, 1 for playback failure, 2 for invalid arguments.
 

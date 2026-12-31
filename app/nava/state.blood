@@ -6,6 +6,7 @@ namespace nava
 @derive(Copy, Eq)
 pub enum Page {
     Home
+    Player
     Library
     Playlists
     Inbox
@@ -127,6 +128,18 @@ pub fn clamp_volume(v: f32) -> f32 {
 /// The player bar's view of the queue and the one open track. One-shot orders carry sequence
 /// numbers; the window loop turns each changed number into one channel message.
 pub struct PlayerState {
+    pub repeat: Repeat = .Off
+    pub shuffle: bool = false
+    pub original: Vec<TrackRow> = []
+    pub revision: u64 = 0
+    pub curve: sound.Curve = sound.Curve { preamp: 0.0, bands: [0.0; 10] }
+    pub curve_seq: u64 = 0
+    pub preset: str = "flat"
+    pub details: TrackDetails = TrackDetails {}
+    pub art: ui.ImageId = ui.ImageId.none()
+    pub levels: Vec<f32> = []
+    pub panel: Panel = .Queue
+    pub offset: u64 = 0
     pub queue: Vec<TrackRow> = []
     /// Index in `queue` of the current track; only meaningful while `has` is true.
     pub index: u64 = 0
@@ -153,6 +166,7 @@ pub struct PlayerState {
 
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
+    pub drops: Vec<str> = []
     pub page: Page = .Home
     pub lang: Lang = .En
     pub catalog: CatalogStatus = CatalogStatus {}
@@ -167,6 +181,7 @@ pub struct State {
 pub fn Page.key(p: Page) -> Key {
     match p {
         .Home => .PageHome
+        .Player => .PagePlayer
         .Library => .PageLibrary
         .Playlists => .PagePlaylists
         .Inbox => .PageInbox
@@ -178,6 +193,7 @@ pub fn Page.key(p: Page) -> Key {
 pub fn Page.note_key(p: Page) -> Key {
     match p {
         .Home => .NoteHome
+        .Player => .PagePlayer
         .Library => .NoteLibrary
         .Playlists => .NotePlaylists
         .Inbox => .NoteInbox
@@ -388,6 +404,17 @@ pub fn State.stage_import(mut s: State) {
     s.inbox.staging = true
 }
 
+/// A drop stages candidates for review. It never accepts a pending Move choice.
+fn State.stage_drop(mut s: State) {
+    if s.inbox.staging { return }
+    let path = (try s.drops.remove(0)).ok() ?? return
+    s.inbox.source = path
+    s.inbox.dest = ""
+    s.inbox.mode = .Copy
+    if s.page != .Inbox { s.go(.Inbox) }
+    s.stage_import()
+}
+
 /// Queues saving the selected draft.
 pub fn State.save_import(mut s: State) {
     if s.inbox.busy || s.inbox.selected == 0 { return }
@@ -450,10 +477,11 @@ pub fn PlayerState.has_next(p: PlayerState) -> bool {
 }
 
 /// Queues the current track and asks the player thread to load it.
-priv fn State.load_current(mut s: State, start_ms: u64) {
+fn State.load_current(mut s: State, start_ms: u64) {
     if !s.player.has || s.player.index >= s.player.queue.len() { return }
     let t = copy_track(s.player.queue[s.player.index])
     s.player.ticket += 1
+    s.player.reset_details()
     s.player.playing = true
     s.player.loading = true
     s.player.position_ms = start_ms
@@ -485,6 +513,7 @@ pub fn State.play_row(mut s: State, ix: u64) {
     if tracks.len() == 0 { return }
     s.player.queue = tracks
     s.player.index = at
+    s.player.new_order()
     s.player.has = true
     s.load_current(0)
 }
@@ -514,14 +543,19 @@ pub fn State.toggle_play(mut s: State) {
 }
 
 pub fn State.next_track(mut s: State) {
-    if !s.player.has_prev() && !s.player.has_next() { return }
     if s.player.has_next() {
         s.player.index += 1
         s.load_current(0)
+    } else if s.player.has && s.player.repeat is .All {
+        s.play_at(0)
     }
 }
 
 pub fn State.prev_track(mut s: State) {
+    if s.player.has && s.player.index == 0 && s.player.repeat is .All {
+        s.play_at(s.player.queue.len() - 1)
+        return
+    }
     if !s.player.has_prev() { return }
     s.player.index -= 1
     s.load_current(0)
@@ -569,6 +603,20 @@ pub fn State.hear(mut s: State, move n: News) {
             s.picks.failed = reply.failed
             s.picks.count = reply.count
             s.picks.rows = reply.rows
+        }
+        .Details(d) => if d.ticket == s.player.ticket { s.player.details = d }
+        .Samples { .. } => {}
+        .Spectrum { ticket, levels } => if ticket == s.player.ticket && s.player.playing { s.player.levels = levels }
+        .Boundary { old, ticket, duration_ms } => {
+            if s.player.ticket != old || !s.player.has { return }
+            let index = s.player.following() ?? return
+            s.record_end(old)
+            s.player.index = index
+            s.player.ticket = ticket
+            s.player.position_ms = 0
+            s.player.duration_ms = duration_ms
+            s.player.loading = false
+            s.player.reset_details()
         }
         .Catalog { ok, fts, tracks, sqlite, detail } => {
             s.catalog = CatalogStatus { checked: true, ok, fts, tracks, sqlite, detail }
@@ -670,19 +718,12 @@ pub fn State.hear(mut s: State, move n: News) {
         }
         .PlayerEnded { ticket } => {
             if ticket != s.player.ticket || !s.player.has { return }
-            if s.picks.last_ticket != ticket {
-                s.picks.last_ticket = ticket
-                s.picks.finished.push(s.player.queue[s.player.index].id)
-                s.picks.refresh()
-            }
+            s.record_end(ticket)
             s.player.loading = false
             s.player.playing = false
             s.player.error = ""
             if s.player.duration_ms > 0 { s.player.position_ms = s.player.duration_ms }
-            if s.player.has_next() {
-                s.player.index += 1
-                s.load_current(0)
-            }
+            if s.player.following() is .Some(i) { s.play_at(i) }
         }
         .PlayerError { ticket, code } => {
             if ticket != s.player.ticket || !s.player.has { return }

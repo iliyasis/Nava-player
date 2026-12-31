@@ -15,6 +15,12 @@ const REPORT_NS: u64 = 200_000_000
 
 /// The speaker-facing part of the player. Linear because it owns the open file and speaker.
 pub linear struct Deck {
+    eq: sound.Eq = sound.Eq.new()
+    visual: bool = false
+    prime: PlayerLoad = PlayerLoad {}
+    previous: Option<sound.File>
+    boundary: u64 = 0
+    began: u64 = 0
     speaker: Option<sound.Speaker>
     file: Option<sound.File>
     silent: bool
@@ -44,11 +50,12 @@ pub linear struct Deck {
 }
 
 pub fn Deck.new(silent: bool) -> Deck {
-    Deck { speaker: .None, file: .None, silent, scratch: Vec.filled(2 * sound.ROOM, 0.0) }
+    Deck { speaker: .None, file: .None, previous: .None, silent, scratch: Vec.filled(2 * sound.ROOM, 0.0) }
 }
 
 pub fn Deck.close(move d: Deck) needs { sound.Mac } {
-    let Deck { speaker, file, .. } = move d
+    let Deck { speaker, file, previous, .. } = move d
+    if move previous is .Some(f) { f.close() }
     if move speaker is .Some(s) { sound.Speaker.close(move s) }
     if move file is .Some(f) { sound.File.close(move f) }
 }
@@ -65,6 +72,12 @@ priv fn Deck.put_file(mut d: Deck, move f: sound.File) needs { sound.Mac } {
 
 /// Stops the sound and forgets everything queued for the speaker.
 priv fn Deck.hush(mut d: Deck) needs { sound.Mac } {
+    // A seek before the boundary still belongs to the old file.
+    let prev = std.mem.replace(mut d.previous,.None)
+    if move prev is .Some(f) { d.put_file(move f) }
+    d.began = 0
+    d.boundary = 0
+    d.eq.settle()
     if d.speaker is .Some(s) {
         s.pause()
         s.flush()
@@ -98,7 +111,7 @@ fn error_code(e: sound.Error) -> str {
 priv fn Deck.report(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac, std.sys.Clock } {
     if d.file is .None || d.speaker is .None || d.ticket == 0 { return }
     let heard = if d.speaker is .Some(s) { s.heard() } else { 0 }
-    let pos = (d.base + heard) * 10 / 441
+    let pos = (d.base + std.num.max(heard,d.began) - d.began) * 10 / 441
     let dur = d.duration_ms
     let clamped = if dur > 0 && pos > dur { dur } else { pos }
     d.last_ms = clamped
@@ -123,19 +136,37 @@ priv fn Deck.fill(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac }
         if d.done { return }
         let file = std.mem.replace(mut d.file, .None)
         if move file is .Some(f) {
-            d.block.reserve(2 * BLOCK_FRAMES)
-            while d.block.len() < 2 * BLOCK_FRAMES { d.block.push(0.0) }
+            let size = if d.visual { 2048u64 } else { 2 * BLOCK_FRAMES }
+            d.block.reserve(size)
+            while d.block.len() < size { d.block.push(0.0) }
             let got: Result<u64, sound.Error> = try f.read(mut d.block)
             match got {
                 .Ok(n) => {
                     if n == 0 {
                         d.block.clear()
+                        if d.previous is .None && d.prime.ticket > 0 && d.written > d.began {
+                            let next = try { Option.Some(sound.File.open(d.prime.path)?) } catch { _ => .None }
+                            if move next is .Some(g) {
+                                let old = std.mem.replace(mut d.previous,.Some(move f))
+                                if move old is .Some(x) { x.close() }
+                                d.put_file(move g)
+                                d.boundary = d.written
+                                continue
+                            }
+                            d.prime = PlayerLoad {}
+                        }
                         d.done = true
                         if d.speaker is .Some(s) { s.finish() }
                         d.put_file(move f)
                         return
                     }
                     d.block.truncate(n * 2)
+                    d.eq.process(mut d.block.items.slice_mut(0,n * 2))
+                    if d.visual && d.playing && n >= 512 {
+                        let wave: Vec<f32> = []
+                        for k in 0u64..512 { wave.push((d.block[2*k] + d.block[2*k+1]) * 0.5) }
+                        let _ = news.try_send(.Samples { ticket: d.ticket, wave })
+                    }
                     d.put_file(move f)
                 }
                 .Err(e) => {
@@ -174,7 +205,14 @@ priv fn Deck.seek_to(mut d: Deck, ms: u64, news: std.sync.Channel<News>) needs {
 pub fn Deck.take(mut d: Deck, move m: ToPlayer, news: std.sync.Channel<News>) -> bool needs { sound.Mac, std.sys.Clock } {
     match move m {
         .Quit => return false
+        .Curve(curve) => d.eq.set_curve(curve)
+        .Visual(on) => { d.visual = on }
+        .Prime(load) => if load.ticket == transition_ticket(d.ticket) && d.previous is .None {
+            d.prime = load
+            if d.playing { d.done = false }
+        }
         .Load(load) => {
+            d.prime = PlayerLoad {}
             d.ticket = load.ticket
             d.playing = true
             d.base = 0
@@ -288,6 +326,18 @@ pub fn Deck.turn(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac, s
         d.trip(news, "unplugged")
         return
     }
+    if d.previous is .Some(_) && st.heard >= d.boundary {
+        let prev = std.mem.replace(mut d.previous,.None)
+        if move prev is .Some(f) { f.close() }
+        let old = d.ticket
+        d.ticket = d.prime.ticket
+        d.prime = PlayerLoad {}
+        d.began = d.boundary
+        d.base = 0
+        d.last_ms = 0
+        d.duration_ms = if d.file is .Some(f) { f.length() * 10 / 441 } else { 0 }
+        let _ = news.try_send(.Boundary { old, ticket: d.ticket, duration_ms: d.duration_ms })
+    }
     if d.playing && d.started && done && st.heard >= written {
         let ticket = d.ticket
         d.playing = false
@@ -297,7 +347,7 @@ pub fn Deck.turn(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac, s
         return
     }
     if !d.playing { return }
-    let pos = (d.base + st.heard) * 10 / 441
+    let pos = (d.base + std.num.max(st.heard,d.began) - d.began) * 10 / 441
     let dur = d.duration_ms
     let clamped = if dur > 0 && pos > dur { dur } else { pos }
     if clamped != d.last_ms && now - d.last_report >= REPORT_NS {
@@ -337,6 +387,33 @@ pub fn player_thread(orders: std.sync.Channel<ToPlayer>, news: std.sync.Channel<
         }
         if !running { return }
         d.turn(news)
+    }
+}
+
+test "gapless playback writes both files to one speaker before the audible boundary" {
+    provide { std.sys.Host, sound.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("nava-transition")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let a = dir.join("a.wav")?
+        let b = dir.join("b.wav")?
+        write_test_wav(a,2205)?
+        write_test_wav(b,4410)?
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let d = Deck.new(true)
+        defer d.close()
+        d.take(.Load(PlayerLoad { ticket: 1, path: a.clone() }),news)
+        d.take(.Prime(PlayerLoad { ticket: transition_ticket(1), path: b.clone() }),news)
+        d.turn(news)
+        assert d.written == 6615 && d.boundary == 2205 && d.ticket == 1
+        let buf: Vec<f32> = Vec.filled(2 * 3000,0.0)
+        if d.speaker is .Some(sp) { sp.pull(mut buf,0) }
+        d.turn(news)
+        assert d.ticket == transition_ticket(1) && d.began == 2205 && d.duration_ms == 100
+        if d.speaker is .Some(sp) { assert sp.state().underruns == 0 }
+        let got: Vec<News> = []
+        let _ = news.drain(mut got)
+        assert got.len() >= 2 && got[1] is .Boundary { .. }
     }
 }
 

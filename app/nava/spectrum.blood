@@ -1,0 +1,49 @@
+namespace nava
+
+enum VisualOrder { Wave { ticket: u64, wave: Vec<f32> }, Quit }
+
+/// Goertzel filters over a Hann-windowed 512-frame mono block.
+fn spectrum(wave: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if wave.len() != 512 { return out }
+    let window: Vec<f64> = []
+    for i in 0u64..512 {
+        let phase = 6.283185307179586 * i.to_f64() / 511.0
+        window.push(wave[i].to_f64() * (0.5 - 0.5 * phase.cos()))
+    }
+    for bin in [1u64,2,3,4,5,6,7,8,9,10,12,14,16,18,21,24,28,32,37,42,48,55,63,72,82,94,107,122,139,158,180,205] {
+        let angle = 6.283185307179586 * bin.to_f64() / 512.0
+        let coeff = 2.0 * angle.cos()
+        let a = 0.0f64
+        let b = 0.0f64
+        for x in window {
+            let next = x + coeff * a - b
+            b = a
+            a = next
+        }
+        let energy = a*a + b*b - coeff*a*b
+        let level = if energy > 0.0 { (energy.sqrt() / 64.0).sqrt() } else { 0.0 }
+        out.push(std.f32.clamp(level.to_f32(),0.0,1.0))
+    }
+    out
+}
+
+fn visualize(frames: std.sync.Channel<VisualOrder>, news: std.sync.Channel<News>) {
+    let last = 0u64
+    let levels: Vec<f32> = []
+    loop {
+        let m = (try frames.recv()).ok() ?? return
+        match move m {
+            .Quit => return
+            .Wave { ticket, wave } => {
+                let fresh = spectrum(wave)
+                if ticket == last && levels.len() == fresh.len() {
+                    for k in 0..fresh.len() { fresh[k] = std.f32.max(fresh[k],levels[k] * 0.79) }
+                }
+                last = ticket
+                levels = fresh.clone()
+                let _ = news.try_send(.Spectrum { ticket, levels: fresh })
+            }
+        }
+    }
+}
