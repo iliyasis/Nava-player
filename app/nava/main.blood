@@ -332,6 +332,13 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             let _ = news.drain(mut got)
             if !got.is_empty() {
                 for x in move got { s.hear(move x) }
+                if !s.online.pixels.is_empty() {
+                    let pixels = std.mem.replace(mut s.online.pixels, [])
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        if !s.online.image.is_none() { w.release_image(s.online.image) }
+                        s.online.image = w.upload_image(pixels,192,192)
+                    }
+                }
                 r.invalidate(ui.app.MAIN)
             }
             if s.picks.req != sent_picks {
@@ -355,6 +362,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let _ = net.join()
         let _ = t.join()
         let _ = pd.join()
+        if !s.online.image.is_none() {
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.online.image) }
+        }
         r.quit_requested()
     }
     out

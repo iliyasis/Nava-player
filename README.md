@@ -2,7 +2,9 @@
 
 An offline-first music player for Windows, written in [Blood](https://blood-lang.org). Nava is the rewrite of Bloodify on the same architecture and is being built up branch by branch.
 
-**Status: offline recommendations.** Home suggests up to eight library tracks based on the current selection and recent plays. Each suggestion explains its match. Clicking one starts a single-track queue. Listening history stays in the local catalog and can be cleared from Home.
+**Status: optional online tools.** Nava starts offline. Enable online tools in Settings or Downloads to search MusicBrainz, Spotify, SoundCloud and Wikimedia Commons. Spotify and SoundCloud offer browser search without credentials. The Inbox can look up metadata by title or fingerprint. Downloads are restricted to supported Commons audio explicitly marked CC0 and require a click. See [setup and privacy](app/nava/README.md#optional-online-tools).
+
+Home suggests up to eight library tracks based on the current selection and recent plays. Each suggestion explains its match. Clicking one starts a single-track queue. Listening history stays in the local catalog and can be cleared from Home.
 
 Click a Library or search result track to queue the current page in display order. Playback starts at that track and advances to the end of the page. The persistent bar supports pause, resume, previous, next, seek and volume in English (LTR) and Persian (RTL).
 
@@ -10,7 +12,7 @@ In Playlists, enter a unique name and click Create. Leave the search field blank
 
 The library thread owns the catalog (SQLite with FTS5 through pure-Blood `bsqlite`), answers browse, search and inbox requests over channels, reads real tags through `sound` plus conservative filename/folder hints, scores candidate confidence, and shows a review queue. The Inbox page stages a folder or single audio file, lets a reviewer edit metadata, reject a candidate (source untouched), or approve it as a Copy or Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Approval re-hashes the source and refuses changed, missing, untitled or duplicate files; content hashes also drive duplicate warnings and idempotent staging. The Library page lists Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders, opens any group to its tracks, pages results, keeps an Unknown group for empty fields, and has a local full-text search bar with prefix terms and field filters (`title:`, `artist:`, `album_artist:`, `album:`, `genre:`, `label:`, `composer:`) in both English and Persian.
 
-Not built yet: tag write-back, online metadata, online downloads, live download suggestions and the visualizer. Drag-and-drop onto the window is not wired yet because `ui`/`ui.app` exposes no file-drop event; staging is via the Inbox path fields and the CLI. The earlier Bloodify app remains under `app/bloodify` for reference while the rewrite is in progress.
+Still planned: tag write-back and the visualizer. Drag-and-drop onto the window is not wired yet because `ui`/`ui.app` exposes no file-drop event; staging is via the Inbox path fields and the CLI. The earlier Bloodify app remains under `app/bloodify` for reference while the rewrite is in progress.
 
 ## Build (Windows)
 

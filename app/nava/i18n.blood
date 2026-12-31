@@ -75,6 +75,8 @@ pub enum Key {
     PicksEmpty
     PicksFailed
     PickArtist
+    PickAlbumArtist
+    WebRelated
     PickAlbum
     PickGenre
     PickComposer
@@ -351,7 +353,7 @@ fn en(k: Key) -> str {
         .WebSkip => "Dismiss"
         .WebCache => "Cached results"
         .WebCurrent => "Find online"
-        .WebSetup => "Internal search: NAVA_SPOTIFY_TOKEN and NAVA_SOUNDCLOUD_TOKEN. Fingerprints: NAVA_FPCALC and NAVA_ACOUSTID_KEY. Set these environment variables and restart Nava."
+        .WebSetup => "Internal search: NAVA_SPOTIFY_CLIENT_ID and NAVA_SOUNDCLOUD_TOKEN. Fingerprints: NAVA_FPCALC and NAVA_ACOUSTID_KEY. Set these environment variables and restart Nava."
         .WebWorking => "Working…"
         .WebQueue => "Queued"
         .WebBrowser => "browser"
@@ -384,6 +386,8 @@ fn en(k: Key) -> str {
         .PicksEmpty => "Add more tracks through Inbox to see suggestions."
         .PicksFailed => "Could not update suggestions or listening history."
         .PickArtist => "Same artist"
+        .PickAlbumArtist => "Same album artist"
+        .WebRelated => "Search CC0 audio for this artist"
         .PickAlbum => "Same album"
         .PickGenre => "Same genre"
         .PickComposer => "Same composer"
@@ -544,7 +548,7 @@ fn fa(k: Key) -> str {
         .WebSkip => "رد کردن"
         .WebCache => "نتایج ذخیره‌شده"
         .WebCurrent => "جست‌وجوی آنلاین"
-        .WebSetup => "برای جست‌وجوی داخلی متغیرهای محیطی NAVA_SPOTIFY_TOKEN و NAVA_SOUNDCLOUD_TOKEN و برای شناسایی آهنگ NAVA_FPCALC و NAVA_ACOUSTID_KEY را تنظیم کنید و نوا را دوباره اجرا کنید."
+        .WebSetup => "برای جست‌وجوی داخلی متغیرهای محیطی NAVA_SPOTIFY_CLIENT_ID و NAVA_SOUNDCLOUD_TOKEN و برای شناسایی آهنگ NAVA_FPCALC و NAVA_ACOUSTID_KEY را تنظیم کنید و نوا را دوباره اجرا کنید."
         .WebWorking => "در حال انجام…"
         .WebQueue => "در صف"
         .WebBrowser => "مرورگر"
@@ -577,6 +581,8 @@ fn fa(k: Key) -> str {
         .PicksEmpty => "برای دیدن پیشنهادها، از بخش ورودی آهنگ‌های بیشتری اضافه کنید."
         .PicksFailed => "به‌روزرسانی پیشنهادها یا سابقهٔ شنیدن ممکن نشد."
         .PickArtist => "از همین هنرمند"
+        .PickAlbumArtist => "هنرمند آلبوم مشترک"
+        .WebRelated => "جست‌وجوی صدای CC0 برای این هنرمند"
         .PickAlbum => "از همین آلبوم"
         .PickGenre => "در همین سبک"
         .PickComposer => "از همین آهنگساز"
@@ -732,6 +738,7 @@ test "every key has text in both languages" {
         Key.Kicker, Key.HeroTitle, Key.HeroBody, Key.PicksTitle, Key.PicksClear,
         Key.PicksEmpty, Key.PicksFailed, Key.PickArtist, Key.PickAlbum, Key.PickGenre,
         Key.PickComposer, Key.PickHistory, Key.PickDiscover,
+        Key.PickAlbumArtist, Key.WebRelated,
         Key.OfflineFirst, Key.NoTelemetry, Key.FootNote, Key.Quit, Key.LangTitle, Key.LangNote,
         Key.FacetTracks, Key.FacetAlbums, Key.FacetArtists, Key.FacetAlbumArtists, Key.FacetGenres,
         Key.FacetYears, Key.FacetLabels, Key.FacetComposers, Key.FacetFormats, Key.FacetFolders,

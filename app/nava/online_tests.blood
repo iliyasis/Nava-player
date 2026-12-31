@@ -1,5 +1,17 @@
 namespace nava
 
+test "cover previews accept only provider hosts and decode square images on Windows" {
+    assert cover_endpoint("https://i.scdn.co/image/example") is .Some(_)
+    assert cover_endpoint("https://i.scdn.co.example/image/example") is .None
+    let png: Vec<u8> = [137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,16,115,215,6,0,0,255,0,137,157,249,200,88,0,0,0,0,73,69,78,68,174,66,96,130]
+    provide { Web } {
+        let pixels: Vec<u8> = Vec.filled(192 * 192 * 4,0)
+        assert Web.thumbnail(png,mut pixels) == 1
+        assert pixels[0] == 22 && pixels[1] == 71 && pixels[2] == 43 && pixels[3] == 255
+        assert Web.thumbnail(b"not a picture",mut pixels) == 0
+    }
+}
+
 test "search providers parse metadata without exposing streaming audio" {
     assert escaped("آ &?") == "%D8%A2%20%26%3F"
     let spotify = web_results(.Spotify, b"{\"tracks\":{\"items\":[{\"id\":\"a\",\"name\":\"One\",\"artists\":[{\"name\":\"Artist\"}],\"album\":{\"name\":\"A\"}}]}}")
@@ -18,6 +30,9 @@ test "search providers parse metadata without exposing streaming audio" {
 test "Commons requires an explicit CC0 label, a supported audio file and the upload host" {
     let reply = web_results(.Commons,b"{\"query\":{\"pages\":[{\"title\":\"File:A.wav\",\"imageinfo\":[{\"url\":\"https://upload.wikimedia.org/wikipedia/commons/a/A.wav\",\"mime\":\"audio/wav\",\"extmetadata\":{\"LicenseShortName\":{\"value\":\"CC0\"}}}]},{\"title\":\"File:B.wav\",\"imageinfo\":[{\"url\":\"https://upload.wikimedia.org/wikipedia/commons/b/B.wav\",\"mime\":\"audio/wav\",\"extmetadata\":{\"LicenseShortName\":{\"value\":\"CC BY\"}}}]}]}}")
     assert reply.hits.len() == 1 && reply.hits[0].title == "File:A.wav"
+    let tagged = web_results(.Commons,b"{\"query\":{\"pages\":[{\"title\":\"File:A.wav\",\"imageinfo\":[{\"url\":\"https://upload.wikimedia.org/wikipedia/commons/a/A.wav?utm_source=commons\",\"mime\":\"audio/wav\",\"extmetadata\":{\"LicenseShortName\":{\"value\":\"CC0\"}}}]}]}}")
+    assert tagged.hits.len() == 1 && tagged.hits[0].audio.ends_with("A.wav")
+    assert web_results(.Commons,b"{\"batchcomplete\":true}").error.is_empty()
     assert audio_path("https://upload.wikimedia.org.example/wikipedia/commons/a.wav").is_empty()
     assert audio_path("https://upload.wikimedia.org/wikipedia/commons/../a.wav").is_empty()
     assert audio_path("https://upload.wikimedia.org/wikipedia/commons/a.exe").is_empty()
@@ -81,5 +96,45 @@ test "old settings default to offline and language changes retain explicit opt-i
         save_saved("/prefs",Saved { lang: "fa", online: true })
         save_lang("/prefs",.En)
         assert load_saved("/prefs").online
+    }
+}
+
+test "worker cache avoids network access and untrusted downloads never reach transport" {
+    provide { std.sys.Host, Web, sound.Mac } {
+        let cfg = Clients { spotify: "", cloud: "", client: "", exe: "", key: "" }
+        let cache: Vec<Cached> = [Cached { site: .MusicBrainz, query: "local", at: std.sys.Clock.now(), data: std.bytes.of_str("{\"recordings\":[]}") }]
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let stop: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move stop)
+        let found = run_job(Job { query: "local" },cfg,"",mut cache,news,stop)
+        assert found.cached && found.error.is_empty()
+        let blocked = run_job(Job { site: .Spotify, audio: "https://upload.wikimedia.org/wikipedia/commons/a/a.wav" },cfg,"",mut cache,news,stop)
+        assert blocked.error == "source" && blocked.file.is_empty()
+        let missing = run_job(Job { site: .AcoustID },cfg,"",mut cache,news,stop)
+        assert missing.error == "setup"
+    }
+}
+
+test "download storage validates audio, preserves the filename and stages only on request" {
+    provide { std.sys.Host, sound.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("nava-online")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let source = tmp.join("source.wav")?
+        let dest = tmp.join("Downloads")?
+        write_test_wav(source,4410)?
+        let data = std.sys.Fs.read(source)?
+        let job = Job { site: .Commons, query: "File:Quiet.wav", audio: "https://upload.wikimedia.org/wikipedia/commons/a/Quiet.wav" }
+        let result = store_download(dest,job,data)
+        assert result.error.is_empty() && path_name(result.file) == "Quiet.wav"
+        assert store_download(dest,job,data).file == result.file
+        assert store_download(dest,job,b"not audio").error == "audio"
+        let s = State {}
+        s.online.active = copy_job(job)
+        s.hear(.Online(move result))
+        assert s.inbox.stage_seq == 0 && s.online.files.len() == 1
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s,.ReviewFile(0),mut cmds)
+        assert s.page is .Inbox && s.inbox.stage_seq == 1 && s.inbox.approve_seq == 0
     }
 }

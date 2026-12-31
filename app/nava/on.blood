@@ -9,9 +9,11 @@ pub enum Msg {
     SkipWeb
     WebSearch(Site)
     FindCurrent
+    RelatedAudio
     FindDraft(Site)
     UseHit(u64)
     VisitHit(u64,bool)
+    Preview(u64)
     GetAudio(u64)
     RetryWeb
     ReviewFile(u64)
@@ -76,6 +78,12 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.online.advance()
         }
         .WebSearch(site) => s.online.search(site,0,"")
+        .RelatedAudio => {
+            if s.online.enabled && !s.online.busy && s.player.current() is .Some(tr) {
+                s.online.query = tr.artist.clone()
+                s.online.search(.Commons,0,"")
+            }
+        }
         .FindCurrent => {
             if s.player.current() is .Some(tr) {
                 s.online.query = "${tr.artist} ${tr.title}"
@@ -91,6 +99,9 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .UseHit(i) => s.apply_hit(i)
         .VisitHit(i,cover) => s.online.visit(i,cover)
+        .Preview(i) => if !s.online.busy && i < s.online.hits.len() && !s.online.hits[i].cover.is_empty() {
+            s.online.start(Job { image: s.online.hits[i].cover.clone() })
+        }
         .GetAudio(i) => s.online.download(i)
         .RetryWeb => s.online.retry()
         .ReviewFile(i) => {

@@ -1,6 +1,7 @@
 namespace nava
 
 pub shareable extern service Web {
+    fn thumbnail(data: [u8], mut rgba: [u8]) -> i32 = "nv_thumbnail"
     fn open(host: [u8], path: [u8], auth: [u8], form: [u8], mut handle: u64, mut length: u64) -> i32 = "nv_http_open"
     fn read(handle: u64, mut bytes: [u8]) -> i32 = "nv_http_read"
     fn close(handle: u64) = "nv_http_close"
@@ -20,6 +21,7 @@ pub struct Hit {
 }
 
 pub struct Job {
+    pub image: str = ""
     pub site: Site = .MusicBrainz
     pub query: str = ""
     pub path: str = ""
@@ -29,6 +31,7 @@ pub struct Job {
 }
 
 pub struct WebResult {
+    pub pixels: Vec<u8> = []
     pub hits: Vec<Hit> = []
     pub error: str = ""
     pub file: str = ""
@@ -67,7 +70,7 @@ priv fn string_at(v: std.json.Value, path: str) -> str {
 
 priv fn audio_path(url: str) -> str {
     let prefix = "https://upload.wikimedia.org/wikipedia/commons/"
-    if !url.starts_with(prefix) || url.contains("?") || url.contains("#") || url.contains("\\") || url.contains("..") { return "" }
+    if !url.starts_with(prefix) || url.contains("?") || url.contains("#") || url.contains("\\") || url.contains("..") || url.contains("\r") || url.contains("\n") { return "" }
     let lower = std.text.lower(url)
     if !lower.ends_with(".wav") && !lower.ends_with(".flac") && !lower.ends_with(".mp3") { return "" }
     url["https://upload.wikimedia.org".len()..].clone()
@@ -83,7 +86,10 @@ fn web_results(site: Site, data: [u8]) -> WebResult {
         .AcoustID => "results"
         .Commons => "query/pages"
     }
-    if site == .Commons && v.get_view("query") is .None && v.get_view("error") is .None { return WebResult {} }
+    if site == .Commons {
+        if string_at(v,"error/code") == "cirrussearch-too-busy-error" { return WebResult { error: "Commons busy" } }
+        if v.get_view("query") is .None && v.get_view("error") is .None && v.get_view("batchcomplete") is .Some(_) { return WebResult {} }
+    }
     let array = field_at(v,list) ?? return bad
     if !array.is_array() { return bad }
     let out = WebResult {}
@@ -118,7 +124,9 @@ fn web_results(site: Site, data: [u8]) -> WebResult {
             .Commons => {
                 let info = field_at(row,"imageinfo/0") ?? continue
                 if string_at(info,"extmetadata/LicenseShortName/value") != "CC0" { continue }
-                let url = string_at(info,"url")
+                // Commons may append attribution analytics to the otherwise direct file URL.
+                let raw = string_at(info,"url")
+                let url = raw[..raw.find("?") ?? raw.len()].clone()
                 if audio_path(url).is_empty() || !string_at(info,"mime").starts_with("audio/") { continue }
                 h.title = string_at(row,"title")
                 h.artist = "Wikimedia Commons · CC0"
@@ -165,7 +173,7 @@ priv fn endpoint(j: Job, config: Clients) -> Option<Endpoint> needs { std.sys.Pr
             if token.is_empty() { return .None }
             .Some(Endpoint { host: "api.soundcloud.com", path: "/tracks?linked_partitioning=true&limit=10&q=$q", auth: "Authorization: OAuth $token" })
         }
-        .Commons => .Some(Endpoint { host: "commons.wikimedia.org", path: "/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch=filetype%3Aaudio%20filelicense%3Acc-zero%20$q&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiextmetadatafilter=LicenseShortName" })
+        .Commons => .Some(Endpoint { host: "commons.wikimedia.org", path: "/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch=filetype%3Aaudio%20incategory%3ACC-Zero%20$q&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiextmetadatafilter=LicenseShortName" })
         .AcoustID => {
             let key = config.key
             if key.is_empty() { return .None }
@@ -185,12 +193,12 @@ priv fn endpoint(j: Job, config: Clients) -> Option<Endpoint> needs { std.sys.Pr
 
 struct Cached { site: Site, query: str, data: Vec<u8>, at: u64 }
 
-priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) -> WebResult needs { Web, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) -> WebResult needs { Web, sound.Mac, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if !j.visit.is_empty() {
         return if Web.visit(j.visit) == 1 { WebResult {} } else { WebResult { error: "browser" } }
     }
     let download = !j.audio.is_empty()
-    let cacheable = !download && j.site != .AcoustID
+    let cacheable = !download && j.image.is_empty() && j.site != .AcoustID
     let now = std.sys.Clock.now()
     if cacheable {
         for entry in cache {
@@ -201,7 +209,9 @@ priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news:
             }
         }
     }
-    let target = if download {
+    let target = if !j.image.is_empty() {
+        cover_endpoint(j.image) ?? return WebResult { error: "cover" }
+    } else if download {
         let path = audio_path(j.audio)
         if j.site != .Commons || path.is_empty() { return WebResult { error: "source" } }
         Endpoint { host: "upload.wikimedia.org", path }
@@ -213,7 +223,7 @@ priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news:
     let status = Web.open(target.host,target.path,target.auth,"",mut handle,mut length)
     if status != 200 { return WebResult { error: if status == 0 { "network" } else { "HTTP $status" } } }
     defer Web.close(handle)
-    let max = if download { 64u64 * 1024 * 1024 } else { 2u64 * 1024 * 1024 }
+    let max = if download { 64u64 * 1024 * 1024 } else if !j.image.is_empty() { 4u64 * 1024 * 1024 } else { 2u64 * 1024 * 1024 }
     if length > max { return WebResult { error: "size" } }
     let block: Vec<u8> = Vec.filled(65536,0)
     let data = std.bytes.Bytes.new()
@@ -234,7 +244,31 @@ priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news:
     }
     if received == 0 || (length > 0 && received != length) { return WebResult { error: "incomplete" } }
     let bytes = data.into_vec()
-    if download {
+    if !j.image.is_empty() {
+        let pixels: Vec<u8> = Vec.filled(192 * 192 * 4,0)
+        if Web.thumbnail(bytes,mut pixels) == 0 { return WebResult { error: "cover" } }
+        return WebResult { pixels }
+    }
+    if download { return store_download(dir,j,bytes) }
+    let result = web_results(j.site,bytes)
+    if cacheable && result.error.is_empty() {
+        if cache.len() >= 8 { let _ = try cache.remove(0) }
+        cache.push(Cached { site: j.site, query: j.query.clone(), data: bytes, at: now })
+    }
+    result
+}
+
+fn cover_endpoint(url: str) -> Option<Endpoint> {
+    for host in ["coverartarchive.org","i.scdn.co","i1.sndcdn.com"] {
+        let base = "https://$host"
+        if url.starts_with("$base/") && !url.contains("\\") && !url.contains("\r") && !url.contains("\n") {
+            return .Some(Endpoint { host: host.clone(), path: url[base.len()..].clone() })
+        }
+    }
+    .None
+}
+
+fn store_download(dir: str, j: Job, bytes: [u8]) -> WebResult needs { std.sys.Fs, sound.Mac } {
         let lower = std.text.lower(j.audio)
         let ext = if lower.ends_with(".wav") { "wav" } else if lower.ends_with(".flac") { "flac" } else { "mp3" }
         let hash = hash_bytes(bytes)
@@ -244,25 +278,28 @@ priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news:
             name.push_byte(std.text.byte(digits,x.to_u64()/16))
             name.push_byte(std.text.byte(digits,x.to_u64()%16))
         }
-        let file = std.path.join(dir,"${name.into_str_lossy()}.$ext")
+        let folder = std.path.join(dir,name.into_str_lossy())
+        let source = path_name(j.query)
+        let title = if source.starts_with("File:") { source[5..].clone() } else { source.clone() }
+        let stem = if std.text.lower(title).ends_with(".$ext") { title[..title.floor_char_boundary(std.num.min(title.len() - ext.len() - 1,96))].clone() } else { "Audio" }
+        let file = std.path.join(folder,"${safe_component(stem,"Audio")}.$ext")
         let io = WebResult { error: "file" }
-        std.sys.Fs.make_dir_all(dir) ?? return io
-        if std.sys.Fs.exists(file) ?? true {
+        std.sys.Fs.make_dir_all(folder) ?? return io
+        let exists = std.sys.Fs.exists(file) ?? return io
+        if exists {
             if (hash_file(file) ?? []) != hash { return io }
         } else {
             std.sys.Fs.write_atomic(file,bytes) ?? return io
         }
-        return WebResult { file }
-    }
-    let result = web_results(j.site,bytes)
-    if cacheable && result.error.is_empty() {
-        if cache.len() >= 8 { let _ = try cache.remove(0) }
-        cache.push(Cached { site: j.site, query: j.query.clone(), data: bytes, at: now })
-    }
-    result
+        let check = try { sound.File.open(file)? } catch { _ => {
+            if !exists { std.sys.Fs.remove(file) ?? {} }
+            return WebResult { error: "audio" }
+        } }
+        check.close()
+        WebResult { file }
 }
 
-fn web_thread(move config: Clients, dir: str, orders: std.sync.Channel<ToWeb>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) needs { Web, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Poll } {
+fn web_thread(move config: Clients, dir: str, orders: std.sync.Channel<ToWeb>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) needs { Web, sound.Mac, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Poll } {
     let cache: Vec<Cached> = []
     let last = 0u64
     loop {

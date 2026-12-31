@@ -1,6 +1,9 @@
 namespace nava
 
 pub struct Online {
+    pub preview: str = ""
+    pub pixels: Vec<u8> = []
+    pub image: ui.ImageId = ui.ImageId.none()
     pub enabled: bool = false
     pub spotify: bool = false
     pub cloud: bool = false
@@ -11,6 +14,7 @@ pub struct Online {
     pub seq: u64 = 0
     pub waiting: Vec<Job> = []
     pub files: Vec<str> = []
+    pub titles: Vec<str> = []
     pub hits: Vec<Hit> = []
     pub error: str = ""
     pub searched: bool = false
@@ -21,10 +25,10 @@ pub struct Online {
 }
 
 fn copy_job(j: Job) -> Job {
-    Job { site: j.site, query: j.query.clone(), path: j.path.clone(), visit: j.visit.clone(), audio: j.audio.clone(), draft: j.draft }
+    Job { site: j.site, query: j.query.clone(), path: j.path.clone(), visit: j.visit.clone(), audio: j.audio.clone(), draft: j.draft, image: j.image.clone() }
 }
 
-priv fn Online.start(mut o: Online, move j: Job) {
+fn Online.start(mut o: Online, move j: Job) {
     if !o.enabled { return }
     o.active = j
     o.seq += 1
@@ -42,6 +46,7 @@ fn Online.search(mut o: Online, site: Site, draft: u64, path: str) {
         return
     }
     o.hits = []
+    o.preview = ""
     o.searched = false
     o.cached = false
     o.draft = draft
@@ -73,8 +78,14 @@ fn Online.finish(mut o: Online, move r: WebResult) {
     o.busy = false
     o.error = r.error
     if !o.error.is_empty() { return }
-    if !r.file.is_empty() {
-        if !o.files.contains(r.file) { o.files.push(r.file) }
+    if !r.pixels.is_empty() {
+        o.pixels = r.pixels
+        o.preview = o.active.image.clone()
+    } else if !r.file.is_empty() {
+        if !o.files.contains(r.file) {
+            o.files.push(r.file)
+            o.titles.push(o.active.query.clone())
+        }
     } else if o.active.visit.is_empty() {
         o.hits = r.hits
         o.cached = r.cached

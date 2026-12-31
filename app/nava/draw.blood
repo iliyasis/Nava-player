@@ -199,6 +199,7 @@ fn recommendations(mut v: ui.View<Msg>, s: State) {
                 let tr = pick.track
                 let why: Key = match pick.reason {
                     .Artist => .PickArtist
+                    .AlbumArtist => .PickAlbumArtist
                     .Genre => .PickGenre
                     .Album => .PickAlbum
                     .Composer => .PickComposer
@@ -1003,7 +1004,15 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
     }) { v =>
         v.row("p-row", ui.Box { w: .Fill, align: .Center, gap: 14.0 }) { v =>
             v.col("p-info", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                v.text("p-kicker", t(s, .PlayerNowPlaying), v.style(tsf(10.0, GOLD, FACE_MEDIUM)))
+                v.row("p-head",ui.Box { w: .Fill, gap: 10.0, align: .Center }) { v =>
+                    v.text("p-kicker", t(s, .PlayerNowPlaying), v.style(tsf(10.0, GOLD, FACE_MEDIUM)))
+                    if p.has && s.online.enabled && win_w > 720.0 {
+                        v.col("find",ui.Box { w: .Hug }) { v =>
+                            v.on_click(.FindCurrent)
+                            v.text("label",t(s,.WebCurrent),v.style(ts(11.0,TEAL)))
+                        }
+                    }
+                }
                 if track is .Some(tr) {
                     let title = if tr.title.trim().is_empty() { t(s, .InboxUntitled) } else { vt(s, tr.title.clone()) }
                     v.text_box("p-title", title, .Fill, .Hug, v.style(tsf(14.0, TEXT, FACE_MEDIUM)))
@@ -1125,6 +1134,12 @@ fn downloads(mut v: ui.View<Msg>, s: State, inner: f32) {
     inbox_text_field(mut v,s,"web-query",.WebQuery,.WebQuery,o.query)
     let ready = !o.busy && !o.query.trim().is_empty()
     let browser = " (${t(s,.WebBrowser)})"
+    if s.player.playing && s.player.current() is .Some(tr) && !tr.artist.trim().is_empty() {
+        v.row("suggest",ui.Box { w: .Fill, gap: 10.0, align: .Center }) { v =>
+            v.text_box("artist",vt(s,tr.artist),.Fill,.Hug,v.style(tsf(14.0,TEAL,FACE_MEDIUM)))
+            inbox_tone_button(mut v,"suggest",t(s,.WebRelated),!o.busy,RAISED,TEXT,.RelatedAudio)
+        }
+    }
     v.row("providers",ui.Box { w: .Fill, gap: 8.0 }) { v =>
         inbox_tone_button(mut v,"mb","MusicBrainz",ready,RAISED,TEXT,.WebSearch(.MusicBrainz))
         inbox_tone_button(mut v,"cc","Commons · CC0",ready,RAISED,TEXT,.WebSearch(.Commons))
@@ -1152,7 +1167,7 @@ fn downloads(mut v: ui.View<Msg>, s: State, inner: f32) {
     }
     for i in 0..o.files.len() {
         v.row("file$i",ui.Box { w: .Fill, gap: 8.0, align: .Center }) { v =>
-            v.text_box("path",vt(s,o.files[i]),.Fill,.Hug,v.style(ts(12.0,TEAL)))
+            v.text_box("path",vt(s,o.titles[i]),.Fill,.Hug,v.style(ts(12.0,TEAL)))
             inbox_tone_button(mut v,"review",t(s,.WebReview),!s.inbox.staging,RAISED,TEXT,.ReviewFile(i))
         }
     }
@@ -1162,9 +1177,15 @@ fn downloads(mut v: ui.View<Msg>, s: State, inner: f32) {
         v.col("hit$i",ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 10.0 }) }) { v =>
             v.text_box("name",vt(s,h.title),.Fill,.Hug,v.style(tsf(15.0,TEXT,FACE_MEDIUM)))
             v.text_box("artist",vt(s,if h.album.is_empty() { h.artist.clone() } else { "${h.artist} · ${h.album}" }),.Fill,.Hug,v.style(ts(13.0,DIM)))
+            if !o.preview.is_empty() && o.preview == h.cover && !o.image.is_none() {
+                v.image("art",ui.Size { w: 128.0, h: 128.0 },o.image)
+            }
             v.row("actions",ui.Box { w: .Fill, gap: 6.0 }) { v =>
                 if !h.link.is_empty() { inbox_tone_button(mut v,"visit",t(s,.WebVisit),!o.busy,RAISED,TEXT,.VisitHit(i,false)) }
-                if !h.cover.is_empty() { inbox_tone_button(mut v,"cover",t(s,.WebCover),!o.busy,RAISED,TEXT,.VisitHit(i,true)) }
+                if !h.cover.is_empty() {
+                    inbox_tone_button(mut v,"cover",t(s,.WebCover),!o.busy,RAISED,TEXT,.Preview(i))
+                    inbox_tone_button(mut v,"external",t(s,.WebBrowser),!o.busy,RAISED,TEXT,.VisitHit(i,true))
+                }
                 if !h.audio.is_empty() { inbox_tone_button(mut v,"download",t(s,.WebDownload),o.waiting.len() < 10,GOLD,BG,.GetAudio(i)) }
                 if o.draft != 0 && s.inbox.selected == o.draft { inbox_tone_button(mut v,"draft",t(s,.WebApply),!s.inbox.busy,GOLD,BG,.UseHit(i)) }
             }
