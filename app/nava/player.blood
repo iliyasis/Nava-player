@@ -162,10 +162,9 @@ priv fn Deck.fill(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac }
                     }
                     d.block.truncate(n * 2)
                     d.eq.process(mut d.block.items.slice_mut(0,n * 2))
-                    if d.visual && d.playing && n >= 512 {
-                        let wave: Vec<f32> = []
-                        for k in 0u64..512 { wave.push((d.block[2*k] + d.block[2*k+1]) * 0.5) }
-                        let _ = news.try_send(.Samples { ticket: d.ticket, wave })
+                    if d.visual && d.playing && news.len() < 6 {
+                        let ticket = if d.previous is .Some(_) { d.prime.ticket } else { d.ticket }
+                        let _ = news.try_send(.Samples { ticket, wave: d.block.clone() })
                     }
                     d.put_file(move f)
                 }

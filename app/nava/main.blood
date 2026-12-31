@@ -45,6 +45,8 @@ fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std
             .Quit => return
             .Lists(q) => { let _ = news.try_send(.Lists(cat.lists(q))) }
             .Details(load) => { let _ = news.try_send(.Details(track_details(load))) }
+            .Revise(before,after) => { let _ = news.try_send(.Revised(cat.revise(before,after) ?? false)) }
+            .FileTags(row,restore) => { let _ = news.try_send(.FileResult(cat.file_tags(row,restore) ?? false)) }
             .Recommend(q) => { let _ = news.try_send(.Picks(cat.recommend(q))) }
             .Browse(req) => {
                 let page = cat.browse(req)
@@ -83,6 +85,8 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
             .Quit => return
             .Lists(q) => { let _ = news.try_send(.Lists(ListReply { req: q.req, failed: true })) }
             .Details(_) => {}
+            .Revise(_,_) => { let _ = news.try_send(.Revised(false)) }
+            .FileTags(_,_) => { let _ = news.try_send(.FileResult(false)) }
             .Recommend(q) => { let _ = news.try_send(.Picks(PickReply { req: q.req, failed: true })) }
             .Browse(req) => {
                 let page = BrowsePage {
@@ -126,8 +130,12 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
 }
 
 /// Where Nava keeps its files when the caller does not name a folder.
-fn data_dir(home: str) -> str needs { std.sys.Env } {
+fn data_dir(home: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     if !home.is_empty() { return home.clone() }
+    let own = program_folder()
+    if !own.is_empty() {
+        if std.sys.Fs.exists("$own/portable.flag") ?? false { return "$own/Data" }
+    }
     let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
     "$base/Nava"
 }
@@ -136,11 +144,20 @@ fn is_font_dir(dir: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists("$dir/Vazirmatn-Regular.ttf") ?? false
 }
 
+fn program_folder() -> str needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' || path.byte(i) == '\\' { return path[..i].clone() }
+    }
+    ""
+}
+
 /// Fonts beside the program when built, or in the source tree while developing.
 fn fonts_dir() -> str needs { std.sys.Process, std.sys.Fs } {
-    let exe = (std.sys.Process.self_path() ?? "").clone()
-    if !exe.is_empty() {
-        let own = std.path.parent(exe) ?? "."
+    let own = program_folder()
+    if !own.is_empty() {
         let beside = std.path.join(own, "fonts")
         if is_font_dir(beside) { return beside }
     }
@@ -163,7 +180,7 @@ fn install_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, 
 }
 
 /// Runs the whole application. `home` is the folder Nava keeps its files in.
-pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, Web, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, Web, std.sys.Net, std.sys.Poll, std.sys.Random, visuals.d3d.Gpu } {
     let dir = data_dir(home)
     std.sys.Fs.make_dir_all(dir.clone()) ?? {}
     let lang = initial_lang(dir.clone())
@@ -190,6 +207,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let t = fork { library_thread(dir.clone(), orders, news) }
         let pd = fork { player_thread(player_orders, news, false) }
         let viz = fork { visualize(frames,news) }
+        let slot = ui.ExternalSlot { raw: 1 }
         let net = fork { provide { std.sys.SystemProcess, Web } {
             web_thread(Clients { spotify: config.spotify.clone(), cloud: config.cloud.clone(), key: config.key.clone(),
                 exe: config.exe.clone(), client: config.client.clone() },std.path.join(dir,"Downloads"),web,news,stop)
@@ -199,7 +217,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         install_fonts(mut r)
 
         let s = State { lang: lang }
-        s.online.enabled = load_saved(dir).online
+        let saved = load_saved(dir)
+        s.online.enabled = saved.online
+        s.restore_audio(saved)
         let last_enabled = s.online.enabled
         s.online.spotify = spotify
         s.online.cloud = cloud
@@ -221,6 +241,8 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let sent_volume: u64 = 0
         let sent_curve = 0u64
         let sent_ticket = 0u64
+        let sent_revision = 0u64
+        let sent_file = 0u64
         let visual = false
         let path_buf: Vec<u8> = Vec.filled(131072,0)
         let open = true
@@ -236,7 +258,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                         },
                         capacity: 1024,
                     })
-                    sh.every("beat", std.time.millis(40), .Beat)
+                    let interval = if _s.page is .Player && _s.player.panel is .Visual && _s.player.playing { 20u64 }
+                        else if _s.player.playing || _s.online.busy || _s.inbox.staging { 40u64 } else { 100u64 }
+                    sh.every("beat", std.time.millis(interval.to_i64()), .Beat)
                 },
                 { _id, s, mut v => draw(mut v, s) },
                 { mut s, move m, mut c => on(mut s, move m, mut c) },
@@ -324,9 +348,23 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
             // Player orders: each changed sequence becomes one message. A pause or resume that
             // a later toggle in the same turn already reversed is left out.
-            let show = s.page is .Player && s.player.panel is .Visual
+            if s.editor.seq != sent_revision {
+                let _ = orders.try_send(.Revise(copy_track(s.editor.base),copy_track(s.editor.draft)))
+                sent_revision = s.editor.seq
+            }
+            if s.editor.file_seq != sent_file {
+                let _ = orders.try_send(.FileTags(copy_track(s.editor.base),s.editor.restore))
+                sent_file = s.editor.file_seq
+            }
+            let show = s.page is .Player && s.player.panel is .Visual && s.player.playing
             if show != visual {
                 visual = show
+                if !show {
+                    let _ = frames.try_send(.Stop)
+                    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clear_external(slot) }
+                    s.player.rendered = false
+                    s.player.picture = []
+                }
                 let _ = player_orders.try_send(.Visual(show))
                 s.player.levels = []
             }
@@ -382,6 +420,12 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                         if visual && frames.len() < 2 { let _ = frames.try_send(.Wave { ticket, wave: wave.clone() }) }
                     } else { s.hear(move x) }
                 }
+                if visual && !s.player.picture.is_empty() {
+                    let pixels = std.mem.replace(mut s.player.picture,[])
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        s.player.rendered = w.upload_external(slot,pixels,VIZ_W,VIZ_H,.Bgra8)
+                    }
+                }
                 if !s.player.details.pixels.is_empty() {
                     let pixels = std.mem.replace(mut s.player.details.pixels, [])
                     let _ = r.with_window(ui.app.MAIN) { mut w => s.player.art = w.upload_image(pixels,192,192) }
@@ -403,12 +447,13 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             // A language click changes the model at once; the folder remembers it beside the
             // window loop so `on` stays pure.
             if s.lang != last_lang || s.online.enabled != last_enabled {
-                save_saved(dir, Saved { lang: s.lang.code().clone(), online: s.online.enabled })
+                save_saved(dir, s.preferences())
                 last_lang = s.lang
                 last_enabled = s.online.enabled
             }
         }
 
+        save_saved(dir, s.preferences())
         let _ = orders.try_send(.Quit)
         let _ = player_orders.try_send(.Quit)
         let _ = frames.try_send(.Quit)
@@ -434,7 +479,7 @@ fn say(text: str) needs { std.sys.Stdio } {
 }
 
 /// Prints the catalog gate result and returns 0 only when SQLite and FTS5 are usable.
-fn probe_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn probe_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let p = probe(dir.clone())
     let state = if p.ok && p.fts { "ready" } else { "needs attention" }
@@ -455,7 +500,7 @@ fn lang_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, NativeLocale } {
 }
 
 /// Stages a folder or audio file into the review inbox and prints what changed.
-fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let default_dest = std.path.join(dir.clone(), "Music")
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
@@ -480,7 +525,7 @@ fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.
 }
 
 /// Lists pending imports so a terminal user can review and approve them without the window.
-fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
         say("nava inbox: could not open the catalog: ${e}\n")
@@ -503,7 +548,7 @@ fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Approves one pending import from the command line with its staged metadata.
-fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let id = std.num.parse_u64(id_text) ?? 0
     if id == 0 { say("nava approve: id must be a positive number\n"); return 2 }
     let mode = if mode_text == "move" { ImportMode.Move } else { ImportMode.Copy }
@@ -534,7 +579,7 @@ fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.En
 }
 
 /// Searches the local catalog from the command line and prints matching tracks.
-fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
         say("nava search: could not open the catalog: ${e}\n")
@@ -563,7 +608,7 @@ fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.
 }
 
 /// Rejects one pending import from the command line; the source file stays where it is.
-fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let id = std.num.parse_u64(id_text) ?? 0
     if id == 0 { say("nava reject: id must be a positive number\n"); return 2 }
     let dir = data_dir(home)
@@ -632,7 +677,7 @@ fn play_cli(path: str, silent: bool) -> u8 needs { sound.Mac, std.sys.Clock, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac, Web } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac, Web, visuals.d3d.Gpu } {
         let args = std.os.args()
         if !args.is_empty() {
             if args[0] == "--probe" {
@@ -704,7 +749,7 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (advanced player)\n")
+                say("nava 0.1.0-rc.2\n")
                 return 0
             }
             say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")

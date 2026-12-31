@@ -1,6 +1,42 @@
 namespace nava
 
-enum VisualOrder { Wave { ticket: u64, wave: Vec<f32> }, Quit }
+enum VisualOrder { Wave { ticket: u64, wave: Vec<f32> }, Stop, Quit }
+
+const VIZ_W: u64 = 512
+const VIZ_H: u64 = 192
+
+const RIBBON: str = "fn shade(uv: vec2f, px: vec2f) -> vec4f {
+    let x = uv.x;
+    let y = uv.y - 0.5;
+    let energy = spectrum(x);
+    let curve = 0.21 * wave(x) + 0.035 * sin(17.0 * x + frame.time);
+    let d = abs(y - curve);
+    let halo = 0.014 / (0.016 + d);
+    let edge = 1.0 - smoothstep(0.0, 0.014, d);
+    let color = mix(vec3f(0.15,0.82,0.73),vec3f(1.0,0.65,0.2),x);
+    let bg = vec3f(0.045,0.065,0.095);
+    return vec4f(bg + color * (edge + halo * (0.5 + energy)),1.0);
+}"
+
+test "Direct3D ribbon renders a BGRA frame and releases the stage on stop" {
+    provide { visuals.d3d.Gpu } {
+        let frames: std.sync.Channel<VisualOrder> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move frames)
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        let _ = frames.try_send(.Stop)
+        let wave: Vec<f32> = Vec.filled(2048,0.0)
+        let quit = gpu_session(frames,news,9,wave)?
+        assert !quit
+        let got: Vec<News> = []
+        let _ = news.drain(mut got)
+        assert got.len() == 1
+        if got[0] is .Picture { ticket, pixels } {
+            assert ticket == 9 && pixels.len() == VIZ_W * VIZ_H * 4 && pixels[3] == 255
+            assert pixels[(VIZ_H/2 * VIZ_W)*4+1] > pixels[1]
+        } else { assert false }
+    }
+}
 
 /// Goertzel filters over a Hann-windowed 512-frame mono block.
 fn spectrum(wave: [f32]) -> Vec<f32> {
@@ -28,15 +64,68 @@ fn spectrum(wave: [f32]) -> Vec<f32> {
     out
 }
 
-fn visualize(frames: std.sync.Channel<VisualOrder>, news: std.sync.Channel<News>) {
-    let last = 0u64
-    let levels: Vec<f32> = []
+fn visualize(frames: std.sync.Channel<VisualOrder>, news: std.sync.Channel<News>) needs { visuals.d3d.Gpu } {
     loop {
         let m = (try frames.recv()).ok() ?? return
         match move m {
             .Quit => return
+            .Stop => {}
             .Wave { ticket, wave } => {
-                let fresh = spectrum(wave)
+                let done = gpu_session(frames,news,ticket,wave) ?? bars_session(frames,news)
+                if done { return }
+            }
+        }
+    }
+}
+
+fn gpu_session(frames: std.sync.Channel<VisualOrder>, news: std.sync.Channel<News>, first: u64, samples: [f32]) -> bool needs { visuals.d3d.Gpu } fails { visuals.Problem, visuals.d3d.NoStage } {
+    let shader = visuals.Visual.read(RIBBON)?
+    let stage = visuals.d3d.Stage.open(shader,VIZ_W,VIZ_H)?
+    defer visuals.d3d.Stage.close(move stage)
+    let ear = visuals.Ear.new()
+    let last = first
+    ear.hear(samples)
+    loop {
+        if news.len() < 3 {
+            let params = shader.pack([],[],ear.signals())?
+            let _ = stage.draw(ear,params,ear.heard().to_f32()/44100.0,.None)?
+            let pixels: Vec<u8> = []
+            stage.pixels(mut pixels)
+            let _ = news.try_send(.Picture { ticket: last, pixels })
+        }
+        let m = (try frames.recv()).ok() ?? return true
+        match move m {
+            .Quit => return true
+            .Stop => return false
+            .Wave { ticket, wave } => {
+                if ticket != last { ear.forget(); last = ticket }
+                ear.hear(wave)
+                let bands = ear.spectrum()
+                let levels: Vec<f32> = []
+                for i in 0u64..32 {
+                    let at = i * 4
+                    let avg = (bands[at]+bands[at+1]+bands[at+2]+bands[at+3])*0.25
+                    levels.push(std.f32.clamp(avg,0.0,1.0))
+                }
+                let _ = news.try_send(.Spectrum { ticket, levels })
+            }
+        }
+    }
+}
+
+fn bars_session(frames: std.sync.Channel<VisualOrder>, news: std.sync.Channel<News>) -> bool {
+    let last = 0u64
+    let levels: Vec<f32> = []
+    loop {
+        let m = (try frames.recv()).ok() ?? return true
+        match move m {
+            .Quit => return true
+            .Stop => return false
+            .Wave { ticket, wave } => {
+                if wave.len() < 1024 { continue }
+                let mono: Vec<f32> = []
+                for i in 0u64..512 { mono.push((wave[2*i]+wave[2*i+1])*0.5) }
+                let fresh = spectrum(mono)
                 if ticket == last && levels.len() == fresh.len() {
                     for k in 0..fresh.len() { fresh[k] = std.f32.max(fresh[k],levels[k] * 0.79) }
                 }

@@ -378,6 +378,7 @@ const RED_BG: u32 = 0x3a1c22
 /// Which state field an Inbox text box edits.
 @derive(Copy)
 enum FieldTarget {
+    Meta(MetaField)
     WebQuery
     Name
     Rule
@@ -388,6 +389,7 @@ enum FieldTarget {
 
 fn field_msg(target: FieldTarget, move text: str) -> Msg {
     match target {
+        .Meta(field) => .MetaText(field,text)
         .WebQuery => .WebQuery(text)
         .Name => .ListName(text)
         .Rule => .ListRule(text)
@@ -1199,15 +1201,38 @@ fn downloads(mut v: ui.View<Msg>, s: State, inner: f32) {
 fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     match s.page {
         .Home => {
-            recommendations(mut v, s)
+            let p = s.player
             v.col("hero", ui.Box { w: .Fill, pad: ui.Insets.xy(26.0, 24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 18.0 }) }) { v =>
-                v.text("kicker", t(s, .Kicker), v.style(tsf(12.0, GOLD, FACE_MEDIUM)))
-                v.text("title", t(s, .HeroTitle), v.style(tsf(30.0, TEXT, FACE_BOLD)))
-                para(mut v, s, "line", s.lang.text(.HeroBody), 14.0, DIM, FACE, inner - 52.0)
+                if p.has {
+                    let row = p.queue[p.index]
+                    v.row("now",ui.Box { w: .Fill,gap: 18.0,align: .Center }) { v =>
+                        if !p.art.is_none() { v.image("art",ui.Size { w: 112.0,h: 112.0 },p.art) }
+                        v.col("info",ui.Box { w: .Fill,gap: 6.0 }) { v =>
+                            v.text("queue",t(s,.Queue),v.style(tsf(12.0,TEAL,FACE_MEDIUM)))
+                            v.text_box("title",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(24.0,TEXT,FACE_BOLD)))
+                            v.text_box("artist",lib_label(s,row.artist),.Fill,.Hug,v.style(ts(15.0,DIM)))
+                        }
+                    }
+                    v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+                        inbox_tone_button(mut v,"play",t(s,if p.playing { .PlayerPause } else { .PlayerPlay }),true,GOLD,BG,.TogglePlay)
+                        inbox_tone_button(mut v,"player",t(s,.PagePlayer),true,SIDE,TEXT,.Go(.Player))
+                    }
+                } else {
+                    v.text("kicker", t(s, .Kicker), v.style(tsf(12.0, GOLD, FACE_MEDIUM)))
+                    v.text("title", t(s, .HeroTitle), v.style(tsf(26.0, TEXT, FACE_BOLD)))
+                    para(mut v, s, "line", s.lang.text(.HeroBody), 14.0, DIM, FACE, inner - 52.0)
+                    v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+                        inbox_tone_button(mut v,"library",t(s,.PageLibrary),true,TEAL,BG,.Go(.Library))
+                        inbox_tone_button(mut v,"import",t(s,.PageInbox),true,SIDE,TEXT,.Go(.Inbox))
+                    }
+                }
             }
+            recommendations(mut v, s)
+        }
+        .Settings => {
+            language_card(mut v, s, inner)
             gate_card(mut v, s, inner)
         }
-        .Settings => language_card(mut v, s, inner)
         .Player => player_page(mut v,s,inner)
         .Library => library_card(mut v, s, inner)
         .Playlists => lists_page(mut v, s)
@@ -1221,7 +1246,7 @@ pub fn draw(mut v: ui.View<Msg>, s: State) {
     v.key(.Left,ctrl,.PrevTrack)
     v.key(.Right,ctrl,.NextTrack)
     v.key(.Space,ctrl,.TogglePlay)
-    if s.page is .Player || s.page is .Home {
+    if (s.page is .Player && s.player.panel != .Metadata) || s.page is .Home {
         v.key(.Space,ui.Mods {},.TogglePlay)
         v.key(.Left,ui.Mods {},.Skip(false))
         v.key(.Right,ui.Mods {},.Skip(true))

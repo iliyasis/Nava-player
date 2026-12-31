@@ -11,6 +11,8 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "sound", allow_ffi: true }
+        Dep { name: "visuals" }
+        Dep { name: "visuals.d3d", allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: ["nv_*"]

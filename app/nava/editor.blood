@@ -1,0 +1,133 @@
+namespace nava
+
+@derive(Copy, Eq)
+pub enum MetaField { Title, Artist, Album }
+
+pub struct Editor {
+    pub confirm: Option<bool> = .None
+    pub file_seq: u64 = 0
+    pub file_busy: bool = false
+    pub restore: bool = false
+    pub base: TrackRow = TrackRow {}
+    pub draft: TrackRow = TrackRow {}
+    pub previous: TrackRow = TrackRow {}
+    pub seq: u64 = 0
+    pub busy: bool = false
+    pub redo: bool = false
+    pub reversing: bool = false
+    pub notice: Option<Key> = .None
+}
+
+fn same_metadata(a: TrackRow,b: TrackRow) -> bool {
+    a.id == b.id && a.path == b.path && a.title == b.title && a.artist == b.artist && a.album == b.album
+}
+
+fn State.edit_current(mut s: State) {
+    if s.editor.busy || !s.player.has { return }
+    let row = s.player.queue[s.player.index]
+    s.editor = Editor { seq: s.editor.seq, file_seq: s.editor.file_seq, base: copy_track(row), draft: copy_track(row) }
+}
+
+fn Editor.file_action(mut e: Editor, restore: bool) {
+    if e.busy || e.base.id == 0 || !same_metadata(e.base,e.draft) || !std.text.lower(e.base.path).ends_with(".flac") { return }
+    e.notice = .None
+    if e.confirm is .Some(choice) && choice == restore {
+        e.confirm = .None
+        e.busy = true
+        e.file_busy = true
+        e.restore = restore
+        e.file_seq += 1
+    } else { e.confirm = .Some(restore) }
+}
+
+fn State.submit_revision(mut s: State, reverse: bool) {
+    if s.editor.busy || s.editor.base.id == 0 { return }
+    if reverse {
+        if s.editor.previous.id == 0 || !same_metadata(s.editor.base,s.editor.draft) { return }
+        s.editor.draft = copy_track(s.editor.previous)
+    }
+    if same_metadata(s.editor.base,s.editor.draft) { return }
+    if s.editor.draft.title.trim().is_empty() { s.editor.notice = .Some(.ErrTitleRequired); return }
+    s.editor.reversing = reverse
+    s.editor.confirm = .None
+    s.editor.notice = .None
+    s.editor.busy = true
+    s.editor.seq += 1
+    s.reflect_meta(s.editor.draft)
+}
+
+fn State.reflect_meta(mut s: State, row: TrackRow) {
+    for i in 0..s.player.queue.len() {
+        if s.player.queue[i].id == row.id { s.player.queue[i] = copy_track(row) }
+    }
+    for i in 0..s.player.original.len() {
+        if s.player.original[i].id == row.id { s.player.original[i] = copy_track(row) }
+    }
+}
+
+fn State.finish_revision(mut s: State, ok: bool) {
+    if !s.editor.busy || s.editor.file_busy { return }
+    s.editor.busy = false
+    if ok {
+        s.editor.previous = copy_track(s.editor.base)
+        s.editor.base = copy_track(s.editor.draft)
+        s.editor.redo = s.editor.reversing && !s.editor.redo
+        s.editor.notice = .Some(.NoticeSaved)
+        if s.page is .Library { s.reload_browse() }
+        if s.page is .Playlists && !s.lists.busy { s.lists.refresh() }
+        s.picks.refresh()
+    } else {
+        if s.editor.reversing { s.editor.draft = copy_track(s.editor.base) }
+        s.editor.notice = .Some(.InboxActionFailed)
+    }
+    s.reflect_meta(s.editor.base)
+}
+
+test "file writes need a matching confirmation and a saved draft" {
+    let s = State {}
+    s.editor.base = TrackRow { id: 1,path: "A.FLAC",title: "One" }
+    s.editor.draft = copy_track(s.editor.base)
+    s.editor.file_action(false)
+    assert s.editor.file_seq == 0 && !s.editor.busy
+    s.editor.file_action(true)
+    assert s.editor.file_seq == 0
+    s.editor.file_action(true)
+    assert s.editor.file_seq == 1 && s.editor.busy && s.editor.restore
+    s.hear(.FileResult(false))
+    assert !s.editor.busy && s.editor.notice is .Some(.FileFailed)
+    s.editor.draft.title = "Unsaved"
+    s.editor.file_action(false)
+    assert s.editor.confirm is .None
+}
+
+test "catalog editor follows the selected file through playback changes and rolls back errors" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer Catalog.close(move c)
+        c.add_track("First","Artist","Record","a.wav")?
+        let s = State {}
+        s.browse.rows.push(.Track(TrackRow { id: 1,path: "a.wav",title: "First",artist: "Artist",album: "Record" }))
+        s.browse.rows.push(.Track(TrackRow { id: 2,path: "b.wav",title: "Second" }))
+        s.play_row(0)
+        s.edit_current()
+        s.editor.draft.title = "Revised"
+        s.submit_revision(false)
+        assert s.player.queue[0].title == "Revised"
+        s.next_track()
+        s.finish_revision(false)
+        assert s.player.queue[0].title == "First" && s.player.index == 1
+        s.submit_revision(false)
+        assert c.revise(s.editor.base,s.editor.draft)?
+        assert !c.revise(s.editor.base,s.editor.draft)?
+        s.finish_revision(true)
+        assert c.search("revised",10)? == [1u64]
+        s.submit_revision(true)
+        assert c.revise(s.editor.base,s.editor.draft)?
+        s.finish_revision(true)
+        assert s.editor.redo && c.search("first",10)? == [1u64]
+        s.submit_revision(true)
+        assert c.revise(s.editor.base,s.editor.draft)?
+        s.finish_revision(true)
+        assert !s.editor.redo && s.player.queue[0].title == "Revised"
+    }
+}

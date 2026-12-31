@@ -1,0 +1,81 @@
+namespace nava
+
+/// Replace only the Vorbis comment block. Preserve vendor bytes, other fields,
+/// block ordering, embedded pictures and every encoded audio frame.
+struct CommentBlock { at: u64, end: u64 }
+
+fn flac_comment(b: [u8]) -> Option<CommentBlock> {
+    if b.len() < 42 || b[..8] != b"fLaC\0\0\0\x22" { return .None }
+    let at = 42u64
+    let found: Option<CommentBlock> = .None
+    while at + 4 <= b.len() {
+        let kind = b[at] & 127
+        let size = b[at+1].to_u64()*65536 + b[at+2].to_u64()*256 + b[at+3].to_u64()
+        let end = at + 4 + size
+        if end + 2 > b.len() || kind == 0 || kind == 127 { return .None }
+        if kind == 4 {
+            if size > 1048576 || size < 8 || found is .Some(_) { return .None }
+            found = .Some(CommentBlock { at, end })
+        }
+        if b[at] >= 128 {
+            if b[end] != 255 || (b[end+1] & 254) != 248 { return .None }
+            return found
+        }
+        at = end
+    }
+    .None
+}
+
+priv fn length32(b: [u8], i: u64) -> u64 {
+    b[i].to_u64() | b[i+1].to_u64() << 8 | b[i+2].to_u64() << 16 | b[i+3].to_u64() << 24
+}
+
+fn tagged_block(block: [u8], row: TrackRow) -> Option<Vec<u8>> {
+    if block.len() < 12 || row.title.trim().is_empty() { return .None }
+    let vendor = length32(block,4)
+    if vendor + 12 > block.len() { return .None }
+    let count = length32(block,8 + vendor)
+    if count > 16384 { return .None }
+    let fields = std.bytes.Bytes.new()
+    let kept = 0u64
+    let at = 12 + vendor
+    for _ in 0..count {
+        if at + 4 > block.len() { return .None }
+        let end = at + 4 + length32(block,at)
+        if end > block.len() { return .None }
+        let prefix = std.text.lower(std.text.from_utf8_lossy(block[at+4..std.num.min(end,at+11)]))
+        if !prefix.starts_with("title=") && !prefix.starts_with("artist=") && !prefix.starts_with("album=") {
+            fields.push_bytes(block[at..end])
+            kept += 1
+        }
+        at = end
+    }
+    if at != block.len() { return .None }
+    for line in ["TITLE=${row.title}","ARTIST=${row.artist}","ALBUM=${row.album}"] {
+        if line.len() > 16384 { return .None }
+        fields.push_u32_le(line.len().to_u32())
+        fields.push_str(line)
+    }
+    let entries = fields.into_vec()
+    let size = 8 + vendor + entries.len()
+    if size > 1048576 { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(block[0])
+    out.push_byte((size >> 16).to_u8())
+    out.push_byte(((size >> 8) & 255).to_u8())
+    out.push_byte((size & 255).to_u8())
+    out.push_bytes(block[4..8+vendor])
+    out.push_u32_le((kept + 3).to_u32())
+    out.push_bytes(entries)
+    .Some(out.into_vec())
+}
+
+fn bounded_flac(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size < 42 || size > 67108864 { return [] }
+    let buf = std.bytes.Bytes.with_capacity(size)
+    if std.sys.Fs.read_at(fd,0,size,mut buf)? != size { return [] }
+    buf.into_vec()
+}

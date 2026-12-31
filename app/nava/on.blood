@@ -4,6 +4,12 @@ namespace nava
 
 /// Messages that come from the window itself.
 pub enum Msg {
+    EditCurrent
+    FileAction(bool)
+    CancelFile
+    MetaText(MetaField,str)
+    SaveMeta
+    UndoMeta
     Panel(Panel)
     Shuffle
     Repeat
@@ -78,7 +84,24 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
-        .Panel(panel) => { s.player.panel = panel }
+        .Panel(panel) => {
+            s.player.panel = panel
+            if panel is .Metadata && s.editor.base.id == 0 { s.edit_current() }
+        }
+        .EditCurrent => s.edit_current()
+        .FileAction(restore) => s.editor.file_action(restore)
+        .CancelFile => { s.editor.confirm = .None }
+        .MetaText(field,text) => if !s.editor.busy {
+            s.editor.confirm = .None
+            s.editor.notice = .None
+            match field {
+                .Title => { s.editor.draft.title = text }
+                .Artist => { s.editor.draft.artist = text }
+                .Album => { s.editor.draft.album = text }
+            }
+        }
+        .SaveMeta => s.submit_revision(false)
+        .UndoMeta => s.submit_revision(true)
         .PlayAt(i) => s.play_at(i)
         .QueueEdit(i,remove) => s.queue_edit(i,remove)
         .QueuePage(i) => if i < s.player.queue.len() { s.player.offset = i }
