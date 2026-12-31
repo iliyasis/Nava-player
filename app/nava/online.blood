@@ -1,7 +1,7 @@
 namespace nava
 
 pub shareable extern service Web {
-    fn open(host: [u8], path: [u8], auth: [u8], mut handle: u64, mut length: u64) -> i32 = "nv_http_open"
+    fn open(host: [u8], path: [u8], auth: [u8], form: [u8], mut handle: u64, mut length: u64) -> i32 = "nv_http_open"
     fn read(handle: u64, mut bytes: [u8]) -> i32 = "nv_http_read"
     fn close(handle: u64) = "nv_http_close"
     fn visit(url: [u8]) -> i32 = "nv_visit"
@@ -139,11 +139,12 @@ fn web_results(site: Site, data: [u8]) -> WebResult {
 
 struct Endpoint { host: str, path: str, auth: str = "" }
 
-struct Clients { spotify: str, cloud: str, key: str, exe: str }
+struct Clients { spotify: str, cloud: str, key: str, exe: str, client: str, refresh: str = "", expires: u64 = 0 }
 
 fn clients() -> Clients needs { std.sys.Env } {
     Clients {
         spotify: std.sys.Env.var("NAVA_SPOTIFY_TOKEN") ?? "",
+        client: std.sys.Env.var("NAVA_SPOTIFY_CLIENT_ID") ?? "",
         cloud: std.sys.Env.var("NAVA_SOUNDCLOUD_TOKEN") ?? "",
         key: std.sys.Env.var("NAVA_ACOUSTID_KEY") ?? "",
         exe: std.sys.Env.var("NAVA_FPCALC") ?? "",
@@ -209,7 +210,7 @@ priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news:
     }
     let handle = 0u64
     let length = 0u64
-    let status = Web.open(target.host,target.path,target.auth,mut handle,mut length)
+    let status = Web.open(target.host,target.path,target.auth,"",mut handle,mut length)
     if status != 200 { return WebResult { error: if status == 0 { "network" } else { "HTTP $status" } } }
     defer Web.close(handle)
     let max = if download { 64u64 * 1024 * 1024 } else { 2u64 * 1024 * 1024 }
@@ -261,7 +262,7 @@ priv fn run_job(j: Job, config: Clients, dir: str, mut cache: Vec<Cached>, news:
     result
 }
 
-fn web_thread(config: Clients, dir: str, orders: std.sync.Channel<ToWeb>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) needs { Web, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn web_thread(move config: Clients, dir: str, orders: std.sync.Channel<ToWeb>, news: std.sync.Channel<News>, stop: std.sync.Channel<bool>) needs { Web, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Poll } {
     let cache: Vec<Cached> = []
     let last = 0u64
     loop {
@@ -274,7 +275,13 @@ fn web_thread(config: Clients, dir: str, orders: std.sync.Channel<ToWeb>, news: 
                     last = std.sys.Clock.now()
                 }
                 if stop.len() > 0 { return }
-                let _ = news.try_send(.Online(run_job(j,config,dir,mut cache,news,stop)))
+                if j.site == .Spotify && !config.client.is_empty() && !spotify_ready(mut config,stop) {
+                    let _ = news.try_send(.Online(WebResult { error: "Spotify login" }))
+                    continue
+                }
+                let result = run_job(j,config,dir,mut cache,news,stop)
+                if j.site == .Spotify && result.error == "HTTP 401" && !config.client.is_empty() { config.spotify = "" }
+                let _ = news.try_send(.Online(result))
             }
         }
     }

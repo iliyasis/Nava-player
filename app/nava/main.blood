@@ -161,11 +161,14 @@ fn install_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, 
 }
 
 /// Runs the whole application. `home` is the folder Nava keeps its files in.
-pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, Web } {
+pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, Web, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let dir = data_dir(home)
     std.sys.Fs.make_dir_all(dir.clone()) ?? {}
     let lang = initial_lang(dir.clone())
     let config = clients()
+    let spotify = !config.spotify.is_empty() || !config.client.is_empty()
+    let cloud = !config.cloud.is_empty()
+    let fingerprint = !config.exe.is_empty() && !config.key.is_empty()
 
     let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move orders)
@@ -182,7 +185,10 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
     scope {
         let t = fork { library_thread(dir.clone(), orders, news) }
         let pd = fork { player_thread(player_orders, news, false) }
-        let net = fork { provide { std.sys.SystemProcess, Web } { web_thread(config,std.path.join(dir,"Downloads"),web,news,stop) } }
+        let net = fork { provide { std.sys.SystemProcess, Web } {
+            web_thread(Clients { spotify: config.spotify.clone(), cloud: config.cloud.clone(), key: config.key.clone(),
+                exe: config.exe.clone(), client: config.client.clone() },std.path.join(dir,"Downloads"),web,news,stop)
+        } }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         install_fonts(mut r)
@@ -190,9 +196,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let s = State { lang: lang }
         s.online.enabled = load_saved(dir).online
         let last_enabled = s.online.enabled
-        s.online.spotify = !config.spotify.is_empty()
-        s.online.cloud = !config.cloud.is_empty()
-        s.online.fingerprint = !config.exe.is_empty() && !config.key.is_empty()
+        s.online.spotify = spotify
+        s.online.cloud = cloud
+        s.online.fingerprint = fingerprint
         let last_lang = lang
         let sent_req: u64 = 0
         let sent_lists: u64 = 0

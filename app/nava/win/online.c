@@ -28,7 +28,8 @@ void nv_http_close(uint64_t handle) {
 }
 
 int32_t nv_http_open(const uint8_t *host, size_t hn, const uint8_t *path, size_t pn,
-                     const uint8_t *auth, size_t an, uint64_t *out, uint64_t *length) {
+                     const uint8_t *auth, size_t an, const uint8_t *form, size_t fn,
+                     uint64_t *out, uint64_t *length) {
     *out = *length = 0;
     wchar_t *server = wide(host, hn), *target = wide(path, pn), *header = wide(auth, an);
     nv_http *h = calloc(1, sizeof *h);
@@ -40,9 +41,10 @@ int32_t nv_http_open(const uint8_t *host, size_t hn, const uint8_t *path, size_t
     if (!h->session || !WinHttpSetTimeouts(h->session, 4000, 5000, 5000, 8000)) goto done;
     h->connection = WinHttpConnect(h->session, server, INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!h->connection) goto done;
-    h->request = WinHttpOpenRequest(h->connection, L"GET", target, NULL, NULL, NULL, WINHTTP_FLAG_SECURE);
+    if (fn > 32768) goto done;
+    h->request = WinHttpOpenRequest(h->connection, fn ? L"POST" : L"GET", target, NULL, NULL, NULL, WINHTTP_FLAG_SECURE);
     if (!h->request || !WinHttpSetOption(h->request, WINHTTP_OPTION_DISABLE_FEATURE, &flags, sizeof flags)) goto done;
-    if (!WinHttpSendRequest(h->request, header, header ? (DWORD)-1 : 0, NULL, 0, 0, 0) ||
+    if (!WinHttpSendRequest(h->request, header, header ? (DWORD)-1 : 0, fn ? (void *)form : NULL, (DWORD)fn, (DWORD)fn, 0) ||
         !WinHttpReceiveResponse(h->request, NULL) ||
         !WinHttpQueryHeaders(h->request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              NULL, &status, &size, NULL) || status != 200) goto done;
