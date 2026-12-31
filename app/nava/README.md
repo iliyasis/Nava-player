@@ -56,10 +56,16 @@ The library thread owns the SQLite + FTS5 catalog, answers browse and search req
 
 - On Home and Player, Space toggles playback and Left/Right seek five seconds. Ctrl+Space toggles playback and Ctrl+Left/Right select the previous/next track. Windows media commands are handled when delivered to the window.
 - Shuffle changes the upcoming order. Toggle again to restore the original order. Moving or removing a row commits the current order and disables shuffle. Changing modes or editing the queue reloads the track at its last reported position and can briefly interrupt audio.
-- Equalizer offers 12 presets, ten bands and preamp controls. Queue, EQ and repeat settings last for this session.
+- Equalizer offers 12 presets, ten bands and preamp controls. A normal exit saves volume, EQ, shuffle and repeat. The queue lasts for this session.
 - Lyrics uses embedded timestamps or a matching UTF-8 `.lrc` file up to 512 KiB. Click a timed line to seek. Square embedded JPEG/PNG artwork uses the same limits as online previews.
 - Spectrum analyzes audio on a CPU worker while the panel is open and draws 32 bars through the UI renderer.
 - Drop files or folders into the window to stage them sequentially in Copy mode. Review each import before approval. This does not edit tags in the source files.
+
+### Windows release candidate
+
+With the build prerequisites and WiX 5.0.2 on PATH, run `powershell -ExecutionPolicy Bypass -File app\nava\release.ps1`. Alternatively pass `-WixDll PATH` for the WiX CLI assembly with a compatible .NET runtime. The script builds an unsigned per-user MSI, portable ZIP and SHA-256 manifest in `out\release`. It unpacks the ZIP and checks the catalog location before copying the packages there.
+
+The MSI installs under `%LOCALAPPDATA%\Programs\Nava` with a Start menu shortcut. Uninstalling leaves `%LOCALAPPDATA%\Nava` intact. Extract the ZIP to a writable folder before running it. The `portable.flag` file selects `Data` beside `Nava.exe` for settings, catalog, downloads and default imports. Explicit home paths take priority. Back up `Data` before replacing the portable folder. Existing catalog paths are absolute; moving the folder to another drive may require relinking files.
 
 `--play PATH [--silent]` plays one local file without opening the catalog. Silent mode drives the decoder and speaker buffer without an output device. Exit codes: 0 for completion, 1 for playback failure, 2 for invalid arguments.
 

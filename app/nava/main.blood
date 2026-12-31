@@ -126,8 +126,12 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
 }
 
 /// Where Nava keeps its files when the caller does not name a folder.
-fn data_dir(home: str) -> str needs { std.sys.Env } {
+fn data_dir(home: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     if !home.is_empty() { return home.clone() }
+    let own = program_folder()
+    if !own.is_empty() {
+        if std.sys.Fs.exists("$own/portable.flag") ?? false { return "$own/Data" }
+    }
     let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
     "$base/Nava"
 }
@@ -136,11 +140,20 @@ fn is_font_dir(dir: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists("$dir/Vazirmatn-Regular.ttf") ?? false
 }
 
+fn program_folder() -> str needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' || path.byte(i) == '\\' { return path[..i].clone() }
+    }
+    ""
+}
+
 /// Fonts beside the program when built, or in the source tree while developing.
 fn fonts_dir() -> str needs { std.sys.Process, std.sys.Fs } {
-    let exe = (std.sys.Process.self_path() ?? "").clone()
-    if !exe.is_empty() {
-        let own = std.path.parent(exe) ?? "."
+    let own = program_folder()
+    if !own.is_empty() {
         let beside = std.path.join(own, "fonts")
         if is_font_dir(beside) { return beside }
     }
@@ -199,7 +212,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         install_fonts(mut r)
 
         let s = State { lang: lang }
-        s.online.enabled = load_saved(dir).online
+        let saved = load_saved(dir)
+        s.online.enabled = saved.online
+        s.restore_audio(saved)
         let last_enabled = s.online.enabled
         s.online.spotify = spotify
         s.online.cloud = cloud
@@ -403,12 +418,13 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             // A language click changes the model at once; the folder remembers it beside the
             // window loop so `on` stays pure.
             if s.lang != last_lang || s.online.enabled != last_enabled {
-                save_saved(dir, Saved { lang: s.lang.code().clone(), online: s.online.enabled })
+                save_saved(dir, s.preferences())
                 last_lang = s.lang
                 last_enabled = s.online.enabled
             }
         }
 
+        save_saved(dir, s.preferences())
         let _ = orders.try_send(.Quit)
         let _ = player_orders.try_send(.Quit)
         let _ = frames.try_send(.Quit)
@@ -434,7 +450,7 @@ fn say(text: str) needs { std.sys.Stdio } {
 }
 
 /// Prints the catalog gate result and returns 0 only when SQLite and FTS5 are usable.
-fn probe_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn probe_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let p = probe(dir.clone())
     let state = if p.ok && p.fts { "ready" } else { "needs attention" }
@@ -455,7 +471,7 @@ fn lang_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, NativeLocale } {
 }
 
 /// Stages a folder or audio file into the review inbox and prints what changed.
-fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let default_dest = std.path.join(dir.clone(), "Music")
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
@@ -480,7 +496,7 @@ fn import_cli(source: str, dest: str, home: str) -> u8 needs { std.sys.Env, std.
 }
 
 /// Lists pending imports so a terminal user can review and approve them without the window.
-fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
         say("nava inbox: could not open the catalog: ${e}\n")
@@ -503,7 +519,7 @@ fn inbox_cli(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Approves one pending import from the command line with its staged metadata.
-fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let id = std.num.parse_u64(id_text) ?? 0
     if id == 0 { say("nava approve: id must be a positive number\n"); return 2 }
     let mode = if mode_text == "move" { ImportMode.Move } else { ImportMode.Copy }
@@ -534,7 +550,7 @@ fn approve_cli(id_text: str, mode_text: str, home: str) -> u8 needs { std.sys.En
 }
 
 /// Searches the local catalog from the command line and prints matching tracks.
-fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let dir = data_dir(home)
     let cat = try { Catalog.open(dir.clone())? } catch { e => {
         say("nava search: could not open the catalog: ${e}\n")
@@ -563,7 +579,7 @@ fn search_cli(query: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.
 }
 
 /// Rejects one pending import from the command line; the source file stays where it is.
-fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn reject_cli(id_text: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let id = std.num.parse_u64(id_text) ?? 0
     if id == 0 { say("nava reject: id must be a positive number\n"); return 2 }
     let dir = data_dir(home)
@@ -704,7 +720,7 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-dev (advanced player)\n")
+                say("nava 0.1.0-rc.1\n")
                 return 0
             }
             say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")

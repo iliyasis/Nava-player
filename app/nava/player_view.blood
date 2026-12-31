@@ -1,5 +1,14 @@
 namespace nava
 
+fn preset_label(s: State, preset: sound.Preset) -> str {
+    if !s.lang.rtl() { return preset.name() }
+    vt(s,match preset {
+        .Flat => "تخت", .Bass => "بم", .LessBass => "بم کمتر", .Vocal => "آواز",
+        .Treble => "زیر", .Loud => "بلند", .Rock => "راک", .Electronic => "الکترونیک",
+        .Acoustic => "آکوستیک", .Classical => "کلاسیک", .Podcast => "پادکست", .Night => "شب"
+    })
+}
+
 fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
     let p = s.player
     v.row("tabs",ui.Box { w: .Fill, gap: 6.0 }) { v =>
@@ -38,7 +47,7 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
                 v.row("presets$row",ui.Box { w: .Fill, gap: 6.0 }) { v =>
                     for k in 0u64..4 {
                         let preset = sound.PRESETS[row*4+k]
-                        inbox_tone_button(mut v,preset.name(),preset.name(),true,RAISED,if p.preset == preset.name() { GOLD } else { TEXT },.Preset(preset))
+                        inbox_tone_button(mut v,preset.name(),preset_label(s,preset),true,RAISED,if p.preset == preset.name() { GOLD } else { TEXT },.Preset(preset))
                     }
                 }
             }
@@ -48,8 +57,9 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
                 v.row("band$i",ui.Box { w: .Fill, gap: 9.0, align: .Center }) { v =>
                     v.text_box("label",label,.Fixed { pt: 84.0 },.Hug,v.style(ts(13.0,TEXT)))
                     inbox_tone_button(mut v,"less","−",db > -12.0,RAISED,TEXT,.Band(i,-1.0))
-                    let width = (inner - 300.0) * ((db + 12.0) / 24.0).to_f32()
-                    v.row("level",ui.Box { w: .Fixed { pt: inner - 300.0 }, h: .Fixed { pt: 8.0 },style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 4.0 }) }) { v =>
+                    let track = std.f32.max(0.0,inner - 300.0)
+                    let width = track * ((db + 12.0) / 24.0).to_f32()
+                    v.row("level",ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 8.0 },style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 4.0 }) }) { v =>
                         if width > 0.0 { v.rect("fill",ui.Box { w: .Fixed { pt: width }, h: .Fill,style: v.style(ui.Style { bg: .Some(ink(TEAL)),radius: 4.0 }) }) }
                     }
                     inbox_tone_button(mut v,"more","+",db < 12.0,RAISED,TEXT,.Band(i,1.0))
