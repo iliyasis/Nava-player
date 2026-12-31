@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Nava" Manufacturer="Nava" Version="0.1.0" Scope="perUser"
            UpgradeCode="84AE411A-FEB3-4696-B909-FF9B89B88969">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Nava is installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Nava is installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="NavaIcon" SourceFile="out\Nava\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="NavaIcon" />

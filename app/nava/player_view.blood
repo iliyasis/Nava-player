@@ -12,11 +12,40 @@ fn preset_label(s: State, preset: sound.Preset) -> str {
 fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
     let p = s.player
     v.row("tabs",ui.Box { w: .Fill, gap: 6.0 }) { v =>
-        for (panel,label) in [(Panel.Queue,Key.Queue),(.Equalizer,.Equalizer),(.Lyrics,.Lyrics),(.Visual,.Visual)] {
+        for (panel,label) in [(Panel.Queue,Key.Queue),(.Equalizer,.Equalizer),(.Lyrics,.Lyrics),(.Visual,.Visual),(.Metadata,.Metadata)] {
             inbox_tone_button(mut v,s.lang.text(label),t(s,label),true,RAISED,if panel == p.panel { GOLD } else { TEXT },.Panel(panel))
         }
     }
     match p.panel {
+        .Metadata => {
+            let e = s.editor
+            para(mut v,s,"note",s.lang.text(.CatalogOnly),14.0,DIM,FACE,inner)
+            inbox_tone_button(mut v,"reset",t(s,.EditCurrent),p.has && !e.busy,RAISED,TEAL,.EditCurrent)
+            if e.base.id != 0 {
+                v.text_box("path",e.base.path,.Fill,.Hug,v.style(ts(12.0,DIM)))
+                inbox_text_field(mut v,s,"title",.InboxFieldTitle,.Meta(.Title),e.draft.title)
+                inbox_text_field(mut v,s,"artist",.InboxFieldArtist,.Meta(.Artist),e.draft.artist)
+                inbox_text_field(mut v,s,"album",.InboxFieldAlbum,.Meta(.Album),e.draft.album)
+                let clean = same_metadata(e.base,e.draft)
+                v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+                    inbox_tone_button(mut v,"save",t(s,.InboxSave),!e.busy && !clean,GOLD,BG,.SaveMeta)
+                    inbox_tone_button(mut v,"undo",t(s,if e.redo { .ListRedo } else { .ListUndo }),!e.busy && clean && e.previous.id != 0,RAISED,TEXT,.UndoMeta)
+                }
+                if std.text.lower(e.base.path).ends_with(".flac") {
+                    v.row("file",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
+                        if e.confirm is .Some(restore) {
+                            v.text("operation",t(s,if restore { .RevertFlac } else { .WriteFlac }),v.style(ts(13.0,TEXT)))
+                            inbox_tone_button(mut v,"confirm",t(s,.ConfirmFile),true,RAISED,GOLD,.FileAction(restore))
+                            inbox_tone_button(mut v,"cancel",t(s,.CancelFile),true,RAISED,TEXT,.CancelFile)
+                        } else {
+                            inbox_tone_button(mut v,"write",t(s,.WriteFlac),clean && !e.busy,RAISED,TEXT,.FileAction(false))
+                            inbox_tone_button(mut v,"restore",t(s,.RevertFlac),clean && !e.busy,RAISED,TEXT,.FileAction(true))
+                        }
+                    }
+                }
+                if e.notice is .Some(key) { para(mut v,s,"notice",s.lang.text(key),14.0,TEXT,FACE,inner) }
+            }
+        }
         .Queue => {
             v.row("modes",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
                 inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,RAISED,if p.shuffle { GOLD } else { TEXT },.Shuffle)
@@ -94,10 +123,14 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
             } else { v.text("none",t(s,.NoLyrics),v.style(ts(14.0,DIM))) }
         }
         .Visual => {
-            v.row("spectrum",ui.Box { w: .Fill,h: .Fixed { pt: 220.0 },align: .Center,gap: 4.0,style: v.style(ui.Style { bg: .Some(ink(SIDE)),radius: 12.0 }) }) { v =>
+            if p.rendered && p.playing {
+                v.image("wave",ui.Size { w: inner,h: std.f32.min(inner * 0.375,216.0) },ui.ImageId.external(ui.ExternalSlot { raw: 1 }))
+            }
+            let height = if p.rendered { 94.0f32 } else { 220.0f32 }
+            v.row("spectrum",ui.Box { w: .Fill,h: .Fixed { pt: height },align: .Center,gap: 4.0,style: v.style(ui.Style { bg: .Some(ink(SIDE)),radius: 12.0 }) }) { v =>
                 for i in 0u64..32 {
                     let gain = if p.playing && i < p.levels.len() { p.levels[i] } else { 0.0 }
-                    v.rect("bar$i",ui.Box { w: .Fill,h: .Fixed { pt: 4.0 + 196.0 * gain },style: v.style(ui.Style { bg: .Some(ink(if gain > 0.68 { GOLD } else { TEAL })),radius: 4.0 }) })
+                    v.rect("bar$i",ui.Box { w: .Fill,h: .Fixed { pt: 4.0 + (height - 16.0) * gain },style: v.style(ui.Style { bg: .Some(ink(if gain > 0.68 { GOLD } else { TEAL })),radius: 4.0 }) })
                 }
             }
         }

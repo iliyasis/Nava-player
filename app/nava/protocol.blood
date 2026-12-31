@@ -291,6 +291,8 @@ pub enum ToPlayer {
 
 /// Orders from the window to the library thread.
 pub enum ToLibrary {
+    Revise(TrackRow,TrackRow)
+    FileTags(TrackRow,bool)
     Details(PlayerLoad)
     Recommend(PickRequest)
     Lists(ListRequest)
@@ -312,9 +314,12 @@ pub enum ToLibrary {
 
 /// News from the library thread to the window. The window applies it to its own state.
 pub enum News {
+    Revised(bool)
+    FileResult(bool)
     Details(TrackDetails)
     Boundary { old: u64, ticket: u64, duration_ms: u64 }
     Spectrum { ticket: u64, levels: Vec<f32> }
+    Picture { ticket: u64, pixels: Vec<u8> }
     Samples { ticket: u64, wave: Vec<f32> }
     Online(WebResult)
     Transfer { received: u64, total: u64 }

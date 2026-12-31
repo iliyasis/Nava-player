@@ -18,7 +18,7 @@ Set any required environment variables before starting Nava. Keep tokens out of 
 | AcoustID | Set `NAVA_ACOUSTID_KEY` and `NAVA_FPCALC` (absolute path to a trusted `fpcalc.exe`). From Inbox, click AcoustID to generate a local fingerprint and submit it with duration. No audio file is uploaded. |
 | Wikimedia Commons | No credentials. Search audio in the CC-Zero category. Results must also have a CC0 license label, an audio MIME type and a direct WAV, FLAC or MP3 URL on the Commons upload host. |
 
-**Use in draft** applies the chosen title, artist and album to the same pending import. Review before saving or approving. **Cover** requests an in-app preview of a square JPEG or PNG (up to 4 MiB, 4096 pixels per side). Use the adjacent browser button for redirected images, including Cover Art Archive links. Nava does not embed artwork or change tags. Spotify and SoundCloud searches provide metadata and links only.
+**Use in draft** applies the chosen title, artist and album to the same pending import. Review before saving or approving. **Cover** requests an in-app preview of a square JPEG or PNG (up to 4 MiB, 4096 pixels per side). Use the adjacent browser button for redirected images, including Cover Art Archive links. Online actions never embed artwork or change file tags. Spotify and SoundCloud searches provide metadata and links only.
 
 **Download CC0** starts one transfer and accepts up to ten waiting items. Progress is shown in percent or KiB. Retry repeats a failed request; Dismiss advances to the next item. A successful transfer is checked with the local decoder and kept in `<HOME>/Downloads/<content hash>/`. Click **Review** to stage it in Inbox. Closing Nava discards the session queue and result list; completed files can be staged again from that directory.
 
@@ -58,8 +58,16 @@ The library thread owns the SQLite + FTS5 catalog, answers browse and search req
 - Shuffle changes the upcoming order. Toggle again to restore the original order. Moving or removing a row commits the current order and disables shuffle. Changing modes or editing the queue reloads the track at its last reported position and can briefly interrupt audio.
 - Equalizer offers 12 presets, ten bands and preamp controls. A normal exit saves volume, EQ, shuffle and repeat. The queue lasts for this session.
 - Lyrics uses embedded timestamps or a matching UTF-8 `.lrc` file up to 512 KiB. Click a timed line to seek. Square embedded JPEG/PNG artwork uses the same limits as online previews.
-- Spectrum analyzes audio on a CPU worker while the panel is open and draws 32 bars through the UI renderer.
+- Spectrum opens a Direct3D stage on the visualizer thread during playback. A stereo waveform and 32 bands follow the decoded audio. On Direct3D initialization or rendering errors the worker falls back to CPU spectrum bars. Leaving the panel or pausing releases the stage.
 - Drop files or folders into the window to stage them sequentially in Copy mode. Review each import before approval. This does not edit tags in the source files.
+
+### Editing metadata
+
+Start a library track and open **Player → Details**. The editor stays on that file if playback advances. **Load playing track** discards the draft and loads the current track. **Save edits** updates title, artist and album in the catalog and search index. Undo/Redo switches between the last two saved versions until you reload the editor or exit.
+
+For imported FLAC files, **Write tags to FLAC** and **Restore previous file tags** each require a second confirmation. Save catalog edits first. These operations change only the file, preserving the catalog values. Repeated title, artist and album fields are replaced by one value per field. Other Vorbis comments, pictures and encoded frames are preserved. Each write stores the previous comment block in the local catalog. Restore checks the whole-file hash and can step back through earlier writes across restarts.
+
+Supported files are native FLAC up to 64 MiB with a single existing Vorbis comment block up to 1 MiB and a matching catalog hash. Keep backups and avoid editing the same file in another program during a write. A replacement can fail if the decoder or another process locks the file. After an interruption between file replacement and catalog update, the next file action checks the pending hash before proceeding.
 
 ### Windows release candidate
 

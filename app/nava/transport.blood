@@ -21,7 +21,7 @@ test "a manual selection supersedes queued transition and position reports" {
 pub enum Repeat { Off, All, One }
 
 @derive(Copy, Eq)
-pub enum Panel { Queue, Equalizer, Lyrics, Visual }
+pub enum Panel { Queue, Equalizer, Lyrics, Visual, Metadata }
 
 pub struct TrackDetails {
     pub ticket: u64 = 0
@@ -66,6 +66,8 @@ fn track_details(load: PlayerLoad) -> TrackDetails needs { std.sys.Fs, Web } {
 fn PlayerState.reset_details(mut p: PlayerState) {
     p.details = TrackDetails {}
     p.levels = []
+    p.picture = []
+    p.rendered = false
     p.offset = p.index / 20 * 20
 }
 

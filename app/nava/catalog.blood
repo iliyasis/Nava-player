@@ -104,6 +104,8 @@ CREATE INDEX IF NOT EXISTS imports_hash_idx ON imports(content_hash);
 priv fn apply_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec(SCHEMA_V1)?
     let _ = db.exec(SCHEMA_V2)?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS tag_history (id INTEGER PRIMARY KEY, track INTEGER NOT NULL, prior BLOB NOT NULL, result BLOB NOT NULL, block BLOB NOT NULL)")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS tag_pending (track INTEGER PRIMARY KEY, prior BLOB NOT NULL, result BLOB NOT NULL)")?
     let _ = db.exec_params(
         "UPDATE meta SET value = ? WHERE key = 'schema_version' AND CAST(value AS INTEGER) < ?",
         [bsqlite.OwnedVal.text("2"), .Int(2)],
@@ -193,6 +195,83 @@ pub struct TrackSlice {
 /// What the library thread keeps open for its whole life.
 pub struct Catalog {
     priv db: bsqlite.Database
+}
+
+/// Journal the exact old block before replacing a file. A failed replacement
+/// cannot match the new hash, so its journal entry cannot be applied.
+fn Catalog.file_tags(mut c: Catalog, row: TrackRow, restore: bool) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !std.text.lower(row.path).ends_with(".flac") || row.id == 0 { return false }
+    let input = bounded_flac(row.path) ?? return false
+    let part = flac_comment(input) ?? return false
+    let hash = hash_bytes(input)
+    let id = row.id.to_i64()
+    // An interruption can leave the replacement on disk before its hash is
+    // committed. Only accept the exact planned transition on the same track.
+    let pending = c.db.query_params("SELECT prior FROM tag_pending WHERE track=? AND result=?",
+        [bsqlite.OwnedVal.Int(id),bsqlite.OwnedVal.blob(hash)])?
+    if !pending.rows.is_empty() {
+        let prior = pending.rows[0].vals[0].as_blob() ?? return false
+        let _ = c.db.exec_params("UPDATE tracks SET content_hash=? WHERE id=? AND path=? AND content_hash=?",
+            [bsqlite.OwnedVal.blob(hash),bsqlite.OwnedVal.Int(id),bsqlite.OwnedVal.text(row.path),bsqlite.OwnedVal.blob(prior)])?
+        let _ = c.db.exec_params("DELETE FROM tag_pending WHERE track=?", [bsqlite.OwnedVal.Int(id)])?
+    }
+    let current = c.db.query_params("SELECT id FROM tracks WHERE id=? AND path=? AND content_hash=? AND title=? AND artist=? AND album=?",
+        [bsqlite.OwnedVal.Int(id),bsqlite.OwnedVal.text(row.path),bsqlite.OwnedVal.blob(hash),bsqlite.OwnedVal.text(row.title),bsqlite.OwnedVal.text(row.artist),bsqlite.OwnedVal.text(row.album)])?
+    if current.rows.is_empty() { return false }
+    let replacement: Vec<u8> = []
+    let expected: Vec<u8> = []
+    if restore {
+        let history = c.db.query_params("SELECT block,prior FROM tag_history WHERE track=? AND result=? ORDER BY id DESC LIMIT 1",
+            [bsqlite.OwnedVal.Int(id),bsqlite.OwnedVal.blob(hash)])?
+        if history.rows.is_empty() { return false }
+        let bytes = history.rows[0].vals[0].as_blob() ?? return false
+        let prior = history.rows[0].vals[1].as_blob() ?? return false
+        if bytes.len() > 1048580 || prior.len() != 32 { return false }
+        for x in bytes { replacement.push(x) }
+        for x in prior { expected.push(x) }
+    } else {
+        replacement = tagged_block(input[part.at..part.end],row) ?? return false
+    }
+    let size = input.len() - (part.end - part.at) + replacement.len()
+    if size > 67108864 { return false }
+    let buf = std.bytes.Bytes.with_capacity(size)
+    buf.push_bytes(input[..part.at])
+    buf.push_bytes(replacement)
+    buf.push_bytes(input[part.end..])
+    let output = buf.into_vec()
+    let result = hash_bytes(output)
+    if result == hash { return true }
+    let conflicts = c.db.query_params("SELECT id FROM tracks WHERE content_hash=? AND id<>? LIMIT 1",
+        [bsqlite.OwnedVal.blob(result),bsqlite.OwnedVal.Int(id)])?
+    if !conflicts.rows.is_empty() { return false }
+    if restore {
+        if result != expected { return false }
+    } else {
+        let _ = c.db.exec_params("INSERT INTO tag_history(track,prior,result,block) VALUES(?,?,?,?)",
+            [bsqlite.OwnedVal.Int(id),bsqlite.OwnedVal.blob(hash),bsqlite.OwnedVal.blob(result),bsqlite.OwnedVal.blob(input[part.at..part.end])])?
+    }
+    let _ = c.db.exec_params("INSERT OR REPLACE INTO tag_pending(track,prior,result) VALUES(?,?,?)",
+        [bsqlite.OwnedVal.Int(id),bsqlite.OwnedVal.blob(hash),bsqlite.OwnedVal.blob(result)])?
+    if hash_bytes(bounded_flac(row.path) ?? []) != hash || (try std.sys.Fs.write_atomic(row.path,output)) is .Err(_) {
+        let _ = c.db.exec_params("DELETE FROM tag_pending WHERE track=?", [bsqlite.OwnedVal.Int(id)])?
+        return false
+    }
+    let update = try c.db.exec_params("UPDATE tracks SET content_hash=? WHERE id=?", [bsqlite.OwnedVal.blob(result),bsqlite.OwnedVal.Int(id)])
+    if update is .Err(_) {
+        return false
+    }
+    let _ = c.db.exec_params("DELETE FROM tag_pending WHERE track=?", [bsqlite.OwnedVal.Int(id)])?
+    true
+}
+
+/// The library thread is the sole writer. Guard against an editor opened on stale metadata.
+fn Catalog.revise(mut c: Catalog, before: TrackRow, after: TrackRow) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if before.id == 0 || before.id != after.id || before.path != after.path || after.title.trim().is_empty() { return false }
+    let rows = c.track_rows("SELECT id,path,title,artist,album_artist,album,genre,year,label,composer,format,folder,duration_ms FROM tracks WHERE path=?", [bsqlite.OwnedVal.text(before.path)])?
+    if rows.len() != 1 || !same_metadata(rows[0],before) { return false }
+    let _ = c.db.exec_params("UPDATE tracks SET title=?,artist=?,album=? WHERE path=?",
+        [bsqlite.OwnedVal.text(after.title),bsqlite.OwnedVal.text(after.artist),bsqlite.OwnedVal.text(after.album),bsqlite.OwnedVal.text(before.path)])?
+    true
 }
 
 /// Opens (or creates) the real catalog in `dir`. Only the library thread calls this.
@@ -854,6 +933,62 @@ pub fn Catalog.search(mut c: Catalog, text: str, limit: u64) -> Vec<u64> needs {
         }
     }
     ids
+}
+
+test "FLAC tag write preserves audio and other comments, restores after reopen and refuses external changes" {
+    provide { std.sys.Host, sound.Mac } {
+        let dir = std.r#test.TempDir.with_prefix("nava-flac")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("silence.flac")?
+        let root = path_parent(path)
+        let b = std.bytes.Bytes.new()
+        b.push_str("fLaC")
+        let header: Vec<u8> = [0,0,0,34,1,0,1,0,0,0,0,0,0,0,10,196,64,240,0,0,1,0]
+        b.push_bytes(header)
+        for _ in 0u64..16 { b.push_byte(0) }
+        let marker: Vec<u8> = [132,0,0,38]
+        b.push_bytes(marker)
+        b.push_u32_le(4)
+        b.push_str("Nava")
+        b.push_u32_le(2)
+        b.push_u32_le(9)
+        b.push_str("Title=Old")
+        b.push_u32_le(9)
+        b.push_str("GENRE=Pop")
+        let silence: Vec<u8> = [255,248,105,8,0,255,238,0,0,0,116,39]
+        b.push_bytes(silence)
+        let original = b.into_vec()
+        std.sys.Fs.write_atomic(path,original)?
+        let row = TrackRow { id: 1,path: path.clone(),title: "نوا",artist: "Test",album: "New" }
+        let _ = {
+            let c = Catalog.open(root)?
+            defer Catalog.close(move c)
+            c.add_track(row.title,row.artist,row.album,path)?
+            let _ = c.db.exec_params("UPDATE tracks SET content_hash=? WHERE id=1",[bsqlite.OwnedVal.blob(hash_bytes(original))])?
+            assert !c.file_tags(row,true)?
+            assert c.file_tags(row,false)?
+            true
+        }
+        let tags = sound.read_tags(path)?
+        assert tags.title == "نوا" && tags.artist == "Test" && tags.album == "New" && tags.genre == "Pop"
+        let changed = std.sys.Fs.read(path)?
+        assert changed[changed.len()-12..] == silence
+        let file = sound.File.open(path)?
+        let length = file.length()
+        file.close()
+        assert length == 256
+        let reopened = Catalog.open(root)?
+        defer Catalog.close(move reopened)
+        assert reopened.file_tags(row,true)?
+        assert std.sys.Fs.read(path)? == original
+        std.sys.Fs.write_atomic(path,changed)?
+        assert !reopened.file_tags(row,false)?
+        assert std.sys.Fs.read(path)? == changed
+        let _ = reopened.db.exec_params("INSERT INTO tag_pending(track,prior,result) VALUES(1,?,?)",
+            [bsqlite.OwnedVal.blob(hash_bytes(original)),bsqlite.OwnedVal.blob(hash_bytes(changed))])?
+        assert reopened.file_tags(row,true)?
+        assert std.sys.Fs.read(path)? == original
+    }
 }
 
 test "catalog writes, searches through FTS5 triggers, updates and deletes" {

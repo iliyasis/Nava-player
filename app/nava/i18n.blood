@@ -24,6 +24,15 @@ pub enum Key {
     SectionWork
     PageHome
     PagePlayer
+    Metadata
+    EditCurrent
+    CatalogOnly
+    WriteFlac
+    RevertFlac
+    ConfirmFile
+    CancelFile
+    FileDone
+    FileFailed
     Queue
     Equalizer
     Lyrics
@@ -341,7 +350,16 @@ fn en(k: Key) -> str {
         .BrandMain => "Nava"
         .BrandAlt => "نوا"
         .BrandTagline => "Music, kept close."
-        .Version => "v0.1.0-dev"
+        .Version => "v0.1.0-rc.2"
+        .Metadata => "Details"
+        .EditCurrent => "Load playing track"
+        .CatalogOnly => "Edits are saved in Nava’s library. The audio file stays unchanged."
+        .WriteFlac => "Write tags to FLAC"
+        .RevertFlac => "Restore previous file tags"
+        .ConfirmFile => "Confirm file change"
+        .CancelFile => "Cancel"
+        .FileDone => "File tags updated. Library details are unchanged."
+        .FileFailed => "Could not update tags. Check file access, changes, size (64 MiB max) and available history."
         .SectionLibrary => "LIBRARY"
         .SectionWork => "WORK"
         .PageHome => "Home"
@@ -402,7 +420,7 @@ fn en(k: Key) -> str {
         .DetailReady => "SQLite and FTS5 are ready"
         .Kicker => "LOCAL-FIRST MUSIC PLAYER"
         .HeroTitle => "Your music, on your machine."
-        .HeroBody => "Nava is being rebuilt in Blood on the same five-thread architecture as Bloodify: a window that never waits, a library thread that owns the catalog, a player, workers and the visualizer."
+        .HeroBody => "Drop files or folders here to review them in the Inbox, or choose a track from your library."
         .PicksTitle => "From your library"
         .PicksClear => "Clear listening history"
         .PicksEmpty => "Add more tracks through Inbox to see suggestions."
@@ -547,7 +565,16 @@ fn fa(k: Key) -> str {
         .BrandMain => "نوا"
         .BrandAlt => "Nava"
         .BrandTagline => "موسیقی، نزدیک به تو."
-        .Version => "نسخهٔ 0.1.0 آزمایشی"
+        .Version => "نسخهٔ 0.1.0-rc.2"
+        .Metadata => "مشخصات"
+        .EditCurrent => "بارگذاری آهنگ در حال پخش"
+        .CatalogOnly => "ویرایش‌ها در کتابخانهٔ نوا ذخیره می‌شوند. فایل صوتی تغییر نمی‌کند."
+        .WriteFlac => "نوشتن تگ در FLAC"
+        .RevertFlac => "بازگردانی تگ‌های قبلی فایل"
+        .ConfirmFile => "تأیید تغییر فایل"
+        .CancelFile => "انصراف"
+        .FileDone => "تگ‌های فایل به‌روز شدند. مشخصات کتابخانه تغییر نکرد."
+        .FileFailed => "به‌روزرسانی انجام نشد. دسترسی، تغییرات فایل، حجم (حداکثر ۶۴ مگابایت) و سابقهٔ تگ‌ها را بررسی کنید."
         .SectionLibrary => "کتابخانه"
         .SectionWork => "کارها"
         .PageHome => "خانه"
@@ -608,7 +635,7 @@ fn fa(k: Key) -> str {
         .DetailReady => "SQLite و FTS5 آماده‌اند"
         .Kicker => "پخش‌کنندهٔ موسیقی آفلاین‌محور"
         .HeroTitle => "موسیقی شما، روی دستگاه شما."
-        .HeroBody => "نوا با زبان Blood و همان معماری پنج‌رشته‌ای Bloodify بازنویسی می‌شود: پنجره‌ای که هرگز منتظر نمی‌ماند، رشته‌ای که مالک کاتالوگ است، پخش‌کننده، کارگرها و مصورساز."
+        .HeroBody => "فایل یا پوشه را برای بررسی به این پنجره بکشید یا آهنگی از کتابخانه انتخاب کنید."
         .PicksTitle => "پیشنهادهایی از کتابخانهٔ شما"
         .PicksClear => "پاک کردن سابقهٔ شنیدن"
         .PicksEmpty => "برای دیدن پیشنهادها، از بخش ورودی آهنگ‌های بیشتری اضافه کنید."
@@ -762,6 +789,8 @@ test "every key has text in both languages" {
         Key.SectionLibrary, Key.SectionWork,
         Key.PageHome, Key.PageLibrary, Key.PagePlaylists, Key.PageInbox, Key.PageDownloads, Key.PageSettings,
         Key.PagePlayer, Key.Queue, Key.Equalizer, Key.Lyrics, Key.Visual, Key.Shuffle,
+        Key.Metadata, Key.EditCurrent, Key.CatalogOnly,
+        Key.WriteFlac, Key.RevertFlac, Key.ConfirmFile, Key.CancelFile, Key.FileDone, Key.FileFailed,
         Key.RepeatOff, Key.RepeatAll, Key.RepeatOne, Key.NoLyrics, Key.Preamp,
         Key.NoteHome, Key.NoteLibrary, Key.NotePlaylists, Key.NoteInbox, Key.NoteDownloads, Key.NoteSettings,
         Key.WebEnable, Key.WebDisable, Key.WebHint, Key.WebQuery, Key.WebVisit, Key.WebCover,

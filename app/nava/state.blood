@@ -138,6 +138,8 @@ pub struct PlayerState {
     pub details: TrackDetails = TrackDetails {}
     pub art: ui.ImageId = ui.ImageId.none()
     pub levels: Vec<f32> = []
+    pub picture: Vec<u8> = []
+    pub rendered: bool = false
     pub panel: Panel = .Queue
     pub offset: u64 = 0
     pub queue: Vec<TrackRow> = []
@@ -166,6 +168,7 @@ pub struct PlayerState {
 
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
+    pub editor: Editor = Editor {}
     pub drops: Vec<str> = []
     pub page: Page = .Home
     pub lang: Lang = .En
@@ -605,8 +608,17 @@ pub fn State.hear(mut s: State, move n: News) {
             s.picks.rows = reply.rows
         }
         .Details(d) => if d.ticket == s.player.ticket { s.player.details = d }
+        .Revised(ok) => s.finish_revision(ok)
+        .FileResult(ok) => if s.editor.file_busy {
+            s.editor.busy = false
+            s.editor.file_busy = false
+            s.editor.notice = .Some(if ok { .FileDone } else { .FileFailed })
+        }
         .Samples { .. } => {}
         .Spectrum { ticket, levels } => if ticket == s.player.ticket && s.player.playing { s.player.levels = levels }
+        .Picture { ticket, pixels } => if ticket == s.player.ticket && s.player.playing && s.page is .Player && s.player.panel is .Visual {
+            s.player.picture = pixels
+        }
         .Boundary { old, ticket, duration_ms } => {
             if s.player.ticket != old || !s.player.has { return }
             let index = s.player.following() ?? return
