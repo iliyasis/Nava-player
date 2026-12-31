@@ -23,6 +23,31 @@ pub enum Key {
     SectionLibrary
     SectionWork
     PageHome
+    PickFile
+    PickFolder
+    ChooseDest
+    PickerError
+    Calm
+    Motion
+    Explore
+    StartHere
+    QueueHelp
+    Setup
+    ConfirmDelete
+    Featured
+    BrowseOnline
+    LabelExample
+    DestinationHint
+    FolderHint
+    EqHelp
+    PlayMix
+    OnlineHelp
+    EmptyList
+    ListHelp
+    Shortcuts
+    Mute
+    Unmute
+    Diagnostics
     PagePlayer
     Metadata
     EditCurrent
@@ -350,7 +375,7 @@ fn en(k: Key) -> str {
         .BrandMain => "Nava"
         .BrandAlt => "نوا"
         .BrandTagline => "Music, kept close."
-        .Version => "v0.1.0-rc.2"
+        .Version => "UI preview"
         .Metadata => "Details"
         .EditCurrent => "Load playing track"
         .CatalogOnly => "Edits are saved in Nava’s library. The audio file stays unchanged."
@@ -363,6 +388,31 @@ fn en(k: Key) -> str {
         .SectionLibrary => "LIBRARY"
         .SectionWork => "WORK"
         .PageHome => "Home"
+        .PickFile => "Choose file"
+        .PickFolder => "Choose folder"
+        .ChooseDest => "Browse"
+        .PickerError => "Windows couldn’t open the picker. Drop a file here or paste its path."
+        .Calm => "Reduce motion"
+        .Motion => "Enable animations"
+        .Explore => "Browse music"
+        .StartHere => "Start with a song"
+        .QueueHelp => "Play a track from your library or a playlist to start a queue."
+        .Setup => "Connect services"
+        .ConfirmDelete => "Delete playlist?"
+        .Featured => "Selected for you"
+        .BrowseOnline => "Online"
+        .LabelExample => "e.g. Evening walks"
+        .DestinationHint => "Default: Music in your Nava folder"
+        .FolderHint => "Choose above or paste a path"
+        .EqHelp => "Drag a slider to adjust the sound. Choose Flat to reset all bands."
+        .PlayMix => "Play selection"
+        .OnlineHelp => "Find tracks and artwork"
+        .EmptyList => "Play a song, then use Add current track to put it here."
+        .ListHelp => "Name your playlist, then select Create. Leave the search empty to add tracks yourself."
+        .Shortcuts => "Home and Player: Space to play or pause, arrows to seek 5 seconds. Ctrl + arrows changes tracks."
+        .Mute => "Mute"
+        .Unmute => "Unmute"
+        .Diagnostics => "Library diagnostics"
         .PagePlayer => "Player"
         .Queue => "Queue"
         .Equalizer => "Equalizer"
@@ -376,11 +426,11 @@ fn en(k: Key) -> str {
         .Preamp => "Preamp"
         .PageLibrary => "Library"
         .PagePlaylists => "Playlists"
-        .PageInbox => "Inbox"
-        .PageDownloads => "Downloads"
+        .PageInbox => "Add music"
+        .PageDownloads => "Online search"
         .WebEnable => "Enable online tools"
         .WebDisable => "Disable online tools"
-        .WebHint => "Search sends your query to the chosen provider. AcoustID sends a fingerprint and duration. Commons downloads require a click and Inbox review."
+        .WebHint => "Only the provider you choose receives your search. AcoustID uses a fingerprint and duration. Review Commons downloads in Add music."
         .WebQuery => "Artist or track title"
         .WebVisit => "Open"
         .WebCover => "Cover"
@@ -420,10 +470,10 @@ fn en(k: Key) -> str {
         .DetailReady => "SQLite and FTS5 are ready"
         .Kicker => "LOCAL-FIRST MUSIC PLAYER"
         .HeroTitle => "Your music, on your machine."
-        .HeroBody => "Drop files or folders here to review them in the Inbox, or choose a track from your library."
+        .HeroBody => "Drop a folder here or choose a file. You can review every track before adding it."
         .PicksTitle => "From your library"
         .PicksClear => "Clear listening history"
-        .PicksEmpty => "Add more tracks through Inbox to see suggestions."
+        .PicksEmpty => "Suggestions appear here as you add music and listen."
         .PicksFailed => "Could not update suggestions or listening history."
         .PickArtist => "Same artist"
         .PickAlbumArtist => "Same album artist"
@@ -461,17 +511,17 @@ fn en(k: Key) -> str {
         .SearchLabel => "Search the library"
         .SearchPlaceholder => "Titles, artists, albums, genres..."
         .SearchClear => "Clear"
-        .SearchHint => "Searches titles, artists, album artists, albums, genres, labels and composers. Narrow with title:, artist:, album_artist:, album:, genre:, label: or composer:."
+        .SearchHint => "Try artist:Parisa or genre:Jazz to narrow your search."
         .SearchResultsTitle => "Search results"
         .SearchLoading => "Searching the catalog..."
         .SearchEmptyTitle => "No tracks match this search"
         .SearchEmptyNote => "Try fewer words, another spelling, or a field prefix such as artist:, album:, genre:, label: or composer:."
         .SearchError => "The search could not be completed."
-        .InboxStageTitle => "Stage music for review"
-        .InboxStageHint => "Type a folder or one audio file path, choose where approved files go, then stage it. Nothing is filed until you review and approve it."
+        .InboxStageTitle => "Choose your music"
+        .InboxStageHint => "Drop files here or choose a source below. Review tracks before copying or moving them."
         .InboxSource => "Source folder or audio file"
-        .InboxDest => "Library destination folder"
-        .InboxStage => "Stage for review"
+        .InboxDest => "Save to (optional)"
+        .InboxStage => "Review tracks"
         .InboxStaging => "Staging..."
         .InboxPending => "pending"
         .InboxApproved => "approved"
@@ -482,10 +532,10 @@ fn en(k: Key) -> str {
         .InboxUnreadableCount => "unreadable"
         .InboxReviewTitle => "Review queue"
         .InboxEmptyTitle => "Nothing is waiting for review"
-        .InboxEmptyNote => "Stage a folder above. Audio files appear here with metadata guesses and a confidence score for you to check before they enter the library."
+        .InboxEmptyNote => "Choose a file or folder above, then select Review tracks to check titles and artists."
         .InboxLoading => "Reading the review queue..."
         .InboxError => "The review queue could not be read."
-        .InboxSelect => "Select a pending file on the left to review and edit its metadata."
+        .InboxSelect => "Select a file to check its details."
         .InboxUntitled => "Untitled"
         .InboxConfHigh => "High confidence"
         .InboxConfMedium => "Medium confidence"
@@ -513,7 +563,7 @@ fn en(k: Key) -> str {
         .InboxWorking => "Working..."
         .InboxUnsaved => "Unsaved changes"
         .InboxActionFailed => "Could not complete that action."
-        .NoticeStaged => "Folder staged for review."
+        .NoticeStaged => "Scan complete. Review the tracks below."
         .NoticeSaved => "Metadata saved."
         .NoticeApproved => "Approved and filed at"
         .NoticeRejected => "Rejected. The source file was left untouched."
@@ -565,7 +615,7 @@ fn fa(k: Key) -> str {
         .BrandMain => "نوا"
         .BrandAlt => "Nava"
         .BrandTagline => "موسیقی، نزدیک به تو."
-        .Version => "نسخهٔ 0.1.0-rc.2"
+        .Version => "پیش‌نمایش رابط کاربری"
         .Metadata => "مشخصات"
         .EditCurrent => "بارگذاری آهنگ در حال پخش"
         .CatalogOnly => "ویرایش‌ها در کتابخانهٔ نوا ذخیره می‌شوند. فایل صوتی تغییر نمی‌کند."
@@ -578,6 +628,31 @@ fn fa(k: Key) -> str {
         .SectionLibrary => "کتابخانه"
         .SectionWork => "کارها"
         .PageHome => "خانه"
+        .PickFile => "انتخاب فایل"
+        .PickFolder => "انتخاب پوشه"
+        .ChooseDest => "انتخاب مقصد"
+        .PickerError => "پنجرهٔ انتخاب باز نشد. فایل را اینجا بکشید یا مسیرش را وارد کنید."
+        .Calm => "کاهش حرکت‌ها"
+        .Motion => "فعال‌کردن انیمیشن‌ها"
+        .Explore => "مرور آهنگ‌ها"
+        .StartHere => "با یک آهنگ شروع کن"
+        .QueueHelp => "برای ساخت صف پخش، آهنگی از کتابخانه یا یکی از فهرست‌ها پخش کنید."
+        .Setup => "اتصال به سرویس‌ها"
+        .ConfirmDelete => "پلی‌لیست حذف شود؟"
+        .Featured => "منتخب برای شما"
+        .BrowseOnline => "آنلاین"
+        .LabelExample => "مثلاً پیاده‌روی عصرانه"
+        .DestinationHint => "پیش‌فرض: پوشهٔ Music در نوا"
+        .FolderHint => "از بالا انتخاب کنید یا مسیر را وارد کنید"
+        .EqHelp => "برای تنظیم صدا لغزنده‌ها را بکشید. با انتخاب «تخت» همهٔ باندها به حالت اولیه برمی‌گردند."
+        .PlayMix => "پخش پیشنهادها"
+        .OnlineHelp => "پیدا کردن آهنگ و تصویر آلبوم"
+        .EmptyList => "آهنگی پخش کنید، سپس «افزودن آهنگ فعلی» را بزنید."
+        .ListHelp => "برای فهرست خود نامی انتخاب کنید و «ساخت» را بزنید. اگر می‌خواهید آهنگ‌ها را خودتان اضافه کنید، جست‌وجو را خالی بگذارید."
+        .Shortcuts => "در خانه و پخش‌کننده، کلید فاصله برای پخش و مکث است. با کلیدهای جهت‌دار ۵ ثانیه جابه‌جا شوید و با نگه‌داشتن کنترل آهنگ را عوض کنید."
+        .Mute => "قطع صدا"
+        .Unmute => "وصل صدا"
+        .Diagnostics => "بررسی وضعیت کتابخانه"
         .PagePlayer => "پخش‌کننده"
         .Queue => "صف پخش"
         .Equalizer => "اکولایزر"
@@ -591,11 +666,11 @@ fn fa(k: Key) -> str {
         .Preamp => "پیش‌تقویت"
         .PageLibrary => "کتابخانه"
         .PagePlaylists => "پلی‌لیست‌ها"
-        .PageInbox => "صندوق ورودی"
-        .PageDownloads => "دانلودها"
+        .PageInbox => "افزودن موسیقی"
+        .PageDownloads => "جست‌وجوی آنلاین"
         .WebEnable => "فعال کردن ابزارهای آنلاین"
         .WebDisable => "غیرفعال کردن ابزارهای آنلاین"
-        .WebHint => "عبارت جست‌وجو به سرویس انتخابی فرستاده می‌شود. برای AcoustID اثر انگشت صوتی و مدت آهنگ ارسال می‌شود. دانلود از ویکی‌مدیا با انتخاب شما و بررسی در ورودی انجام می‌شود."
+        .WebHint => "جست‌وجو فقط به سرویس انتخابی فرستاده می‌شود. برای AcoustID اثر انگشت صوتی و مدت آهنگ ارسال می‌شود. فایل‌های ویکی‌مدیا را در «افزودن موسیقی» بررسی کنید."
         .WebQuery => "نام هنرمند یا آهنگ"
         .WebVisit => "باز کردن"
         .WebCover => "جلد"
@@ -638,7 +713,7 @@ fn fa(k: Key) -> str {
         .HeroBody => "فایل یا پوشه را برای بررسی به این پنجره بکشید یا آهنگی از کتابخانه انتخاب کنید."
         .PicksTitle => "پیشنهادهایی از کتابخانهٔ شما"
         .PicksClear => "پاک کردن سابقهٔ شنیدن"
-        .PicksEmpty => "برای دیدن پیشنهادها، از بخش ورودی آهنگ‌های بیشتری اضافه کنید."
+        .PicksEmpty => "با اضافه کردن و گوش دادن به موسیقی، پیشنهادها اینجا نمایش داده می‌شوند."
         .PicksFailed => "به‌روزرسانی پیشنهادها یا سابقهٔ شنیدن ممکن نشد."
         .PickArtist => "از همین هنرمند"
         .PickAlbumArtist => "هنرمند آلبوم مشترک"
@@ -676,17 +751,17 @@ fn fa(k: Key) -> str {
         .SearchLabel => "جست‌وجو در کتابخانه"
         .SearchPlaceholder => "عنوان، هنرمند، آلبوم، سبک..."
         .SearchClear => "پاک‌کردن"
-        .SearchHint => "عنوان‌ها، هنرمندان، هنرمندان آلبوم، آلبوم‌ها، سبک‌ها، ناشران و آهنگسازان را جست‌وجو می‌کند. با title:، artist:، album_artist:، album:، genre:، label: یا composer: محدود کنید."
+        .SearchHint => "برای جست‌وجوی دقیق‌تر از عبارتی مثل هنرمند:پریسا یا سبک:جاز استفاده کنید."
         .SearchResultsTitle => "نتایج جست‌وجو"
         .SearchLoading => "در حال جست‌وجو در کاتالوگ..."
         .SearchEmptyTitle => "هیچ آهنگی با این جست‌وجو پیدا نشد"
         .SearchEmptyNote => "واژه‌های کمتری، املای دیگری یا پیشوند میدان مانند artist:، album:، genre:، label: یا composer: را امتحان کنید."
         .SearchError => "جست‌وجو کامل نشد."
-        .InboxStageTitle => "افزودن موسیقی به صف بررسی"
-        .InboxStageHint => "مسیر یک پوشه یا یک فایل صوتی را بنویسید، پوشهٔ مقصد فایل‌های تأییدشده را انتخاب کنید و آن را به صف بیفزایید. تا زمانی که بررسی و تأیید نکنید چیزی بایگانی نمی‌شود."
+        .InboxStageTitle => "انتخاب موسیقی"
+        .InboxStageHint => "فایل‌ها را اینجا بکشید یا از دکمه‌های زیر استفاده کنید. پیش از کپی یا انتقال، آهنگ‌ها را بررسی می‌کنید."
         .InboxSource => "پوشه یا فایل صوتی مبدأ"
-        .InboxDest => "پوشهٔ مقصد کتابخانه"
-        .InboxStage => "افزودن به صف بررسی"
+        .InboxDest => "ذخیره در پوشهٔ مقصد (اختیاری)"
+        .InboxStage => "بررسی آهنگ‌ها"
         .InboxStaging => "در حال افزودن..."
         .InboxPending => "در انتظار"
         .InboxApproved => "تأییدشده"
@@ -697,7 +772,7 @@ fn fa(k: Key) -> str {
         .InboxUnreadableCount => "ناخوانا"
         .InboxReviewTitle => "صف بررسی"
         .InboxEmptyTitle => "چیزی در انتظار بررسی نیست"
-        .InboxEmptyNote => "پوشه‌ای را در بالا به صف بیفزایید. فایل‌های صوتی همراه با حدس اطلاعات و امتیاز اطمینان اینجا نمایش داده می‌شوند تا پیش از ورود به کتابخانه بررسی کنید."
+        .InboxEmptyNote => "فایل یا پوشه‌ای انتخاب کنید و «بررسی آهنگ‌ها» را بزنید تا عنوان و هنرمند را ببینید و ویرایش کنید."
         .InboxLoading => "در حال خواندن صف بررسی..."
         .InboxError => "خواندن صف بررسی ممکن نشد."
         .InboxSelect => "برای بررسی و ویرایش اطلاعات، یک فایل در انتظار را انتخاب کنید."
@@ -728,7 +803,7 @@ fn fa(k: Key) -> str {
         .InboxWorking => "در حال انجام..."
         .InboxUnsaved => "تغییرات ذخیره‌نشده"
         .InboxActionFailed => "انجام آن کار ممکن نشد."
-        .NoticeStaged => "پوشه برای بررسی در صف قرار گرفت."
+        .NoticeStaged => "جست‌وجو تمام شد. آهنگ‌ها را در فهرست زیر بررسی کنید."
         .NoticeSaved => "اطلاعات ذخیره شد."
         .NoticeApproved => "تأیید و در این مسیر بایگانی شد:"
         .NoticeRejected => "رد شد. فایل مبدأ دست‌نخورده ماند."
@@ -788,6 +863,10 @@ test "every key has text in both languages" {
         Key.BrandMain, Key.BrandAlt, Key.BrandTagline, Key.Version,
         Key.SectionLibrary, Key.SectionWork,
         Key.PageHome, Key.PageLibrary, Key.PagePlaylists, Key.PageInbox, Key.PageDownloads, Key.PageSettings,
+        Key.PickFile, Key.PickFolder, Key.ChooseDest, Key.PickerError, Key.Calm, Key.Motion, Key.Explore,
+        Key.StartHere, Key.QueueHelp, Key.ListHelp, Key.Shortcuts, Key.Mute, Key.Unmute, Key.Diagnostics,
+        Key.EqHelp, Key.PlayMix, Key.OnlineHelp, Key.EmptyList,
+        Key.Setup, Key.ConfirmDelete, Key.Featured, Key.BrowseOnline, Key.LabelExample, Key.DestinationHint, Key.FolderHint,
         Key.PagePlayer, Key.Queue, Key.Equalizer, Key.Lyrics, Key.Visual, Key.Shuffle,
         Key.Metadata, Key.EditCurrent, Key.CatalogOnly,
         Key.WriteFlac, Key.RevertFlac, Key.ConfirmFile, Key.CancelFile, Key.FileDone, Key.FileFailed,

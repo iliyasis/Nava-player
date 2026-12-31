@@ -57,13 +57,13 @@ priv fn is_word_scalar(c: u32) -> bool {
 /// The indexed column a prefix names, or empty when the prefix is not a known field.
 priv fn field_column(name: str) -> str {
     let low = std.text.lower(name)
-    if low == "title" { "title" }
-    else if low == "artist" { "artist" }
-    else if low == "albumartist" || low == "album_artist" || low == "album-artist" { "album_artist" }
-    else if low == "album" { "album" }
-    else if low == "genre" { "genre" }
-    else if low == "label" { "label" }
-    else if low == "composer" { "composer" }
+    if low == "title" || low == "عنوان" { "title" }
+    else if low == "artist" || low == "هنرمند" || low == "خواننده" { "artist" }
+    else if low == "albumartist" || low == "album_artist" || low == "album-artist" || low == "هنرمند_آلبوم" { "album_artist" }
+    else if low == "album" || low == "آلبوم" { "album" }
+    else if low == "genre" || low == "سبک" { "genre" }
+    else if low == "label" || low == "ناشر" { "label" }
+    else if low == "composer" || low == "آهنگساز" { "composer" }
     else { "" }
 }
 
@@ -127,6 +127,13 @@ pub fn search_spec(text: str) -> SearchSpec {
     }
     if word.len() > 0 { add_word(mut terms, mut filters, word.clone()) }
     SearchSpec { expr: std.text.join(terms, " "), filters }
+}
+
+test "Persian filter examples map to the same indexed columns as the English syntax" {
+    let fa = search_spec("هنرمند:پریسا سبک:جاز")
+    let en = search_spec("artist:پریسا genre:جاز")
+    assert fa.expr == en.expr && fa.filters.len() == 2
+    assert fa.filters[0].column == "artist" && fa.filters[1].column == "genre"
 }
 
 test "search builds quoted prefix terms for ordinary words" {

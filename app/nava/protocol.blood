@@ -50,6 +50,7 @@ pub fn Facet.code(f: Facet) -> str {
 /// A group of tracks under one facet value. `detail` carries the second grouping key for albums
 /// (the album artist); other facets leave it empty.
 pub struct GroupRow {
+    pub sample_path: str = ""
     pub name: str = ""
     pub detail: str = ""
     pub count: u64 = 0
@@ -314,6 +315,7 @@ pub enum ToLibrary {
 
 /// News from the library thread to the window. The window applies it to its own state.
 pub enum News {
+    AlbumArt { req: u64, index: u64, pixels: Vec<u8> }
     Revised(bool)
     FileResult(bool)
     Details(TrackDetails)

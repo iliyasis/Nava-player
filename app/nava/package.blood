@@ -18,7 +18,7 @@ Package {
         symbols: ["nv_*"]
         windows: Link {
             c_sources: ["win/locale.c", "win/online.c", "win/art.c", "win/input.c"]
-            libs: ["winhttp", "shell32", "windowscodecs", "ole32", "comctl32"]
+            libs: ["winhttp", "shell32", "windowscodecs", "ole32", "comctl32", "uuid"]
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
         }
     }

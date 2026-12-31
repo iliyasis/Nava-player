@@ -2,18 +2,18 @@
 /// shaped and reordered by `visual`, and the root style mirrors the whole layout for Persian.
 namespace nava
 
-const BG: u32 = 0x090b10
-const SIDE: u32 = 0x0e1118
-const CARD: u32 = 0x131823
-const RAISED: u32 = 0x1a2130
-const HOVER: u32 = 0x202a3c
-const LINE: u32 = 0x242c3d
-const TEXT: u32 = 0xf4f6fb
-const DIM: u32 = 0x9ba6ba
-const FAINT: u32 = 0x6d788d
-const GOLD: u32 = 0xe8b45a
-const TEAL: u32 = 0x5fd3c4
-const RED: u32 = 0xf07178
+const BG: u32 = 0x101016
+const SIDE: u32 = 0x16161f
+const CARD: u32 = 0x1b1b26
+const RAISED: u32 = 0x2a2939
+const HOVER: u32 = 0x39374d
+const LINE: u32 = 0x3b394d
+const TEXT: u32 = 0xf9f8ff
+const DIM: u32 = 0xbab8ce
+const FAINT: u32 = 0x9895ad
+const GOLD: u32 = 0xc2afff
+const TEAL: u32 = 0x7fe4d1
+const RED: u32 = 0xff939f
 
 /// The bundled Vazirmatn faces registered by `main` on `ui.FACE_USER` and up. If a file is
 /// missing, `ui` falls back to the system face.
@@ -107,23 +107,6 @@ fn para(mut v: ui.View<Msg>, s: State, key: str, text: str, size: f32, rgb: u32,
     }
 }
 
-fn nav_item(mut v: ui.View<Msg>, key: str, target: Page, label: str, current: Page) {
-    let active = target == current
-    v.col(key, ui.Box {
-        w: .Fill,
-        pad: ui.Insets.xy(14.0, 11.0),
-        style: v.style(ui.Style {
-            bg: .Some(ink(if active { RAISED } else { SIDE })),
-            hover_bg: .Some(ink(HOVER)),
-            pressed_bg: .Some(ink(LINE)),
-            radius: 10.0,
-        }),
-    }) { v =>
-        v.on_click(.Go(target))
-        v.text("t", label, v.style(tsf(15.0, if active { GOLD } else { TEXT }, if active { FACE_MEDIUM } else { FACE })))
-    }
-}
-
 fn pill(mut v: ui.View<Msg>, key: str, label: str, good: bool) {
     v.col(key, ui.Box {
         w: .Hug,
@@ -209,11 +192,13 @@ fn recommendations(mut v: ui.View<Msg>, s: State) {
                 v.row("pick-${tr.id}", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.all(10.0),
                     style: v.style(ui.Style { bg: .Some(ink(SIDE)), hover_bg: .Some(ink(HOVER)), radius: 9.0 }) }) { v =>
                     v.on_click(.PlayPick(tr.id))
+                    tile(mut v,tr.id,s.player.is_current(tr.id) && s.player.playing,42.0)
                     v.col("names", ui.Box { w: .Fill }) { v =>
                         v.text_box("title",lib_label(s,tr.title),.Fill,.Hug,v.style(tsf(14.0,TEXT,FACE_MEDIUM)))
                         v.text_box("artist",lib_label(s,tr.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
                     }
                     v.text("why",t(s,why),v.style(ts(12.0,GOLD)))
+                    glyph(mut v,"play","\u{E768}",15.0,DIM)
                 }
             }
         }
@@ -246,16 +231,20 @@ fn lang_choice(mut v: ui.View<Msg>, s: State, key: str, l: Lang) {
 
 fn language_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     v.col("lang-card", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 12.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
-        v.text("tag", t(s, .PageSettings), v.style(tsf(12.0, TEAL, FACE_MEDIUM)))
-        para(mut v, s, "note", s.lang.text(.NoteSettings), 14.0, DIM, FACE, inner - 48.0)
         v.text("lang-title", t(s, .LangTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
         para(mut v, s, "lang-note", s.lang.text(.LangNote), 13.0, DIM, FACE, inner - 48.0)
         v.row("choices", ui.Box { gap: 10.0 }) { v =>
             lang_choice(mut v, s, "en", .En)
             lang_choice(mut v, s, "fa", .Fa)
         }
+        inbox_tone_button(mut v,"motion",t(s,if s.calm { .Motion } else { .Calm }),true,RAISED,GOLD,.Calm)
+        para(mut v,s,"keys",s.lang.text(.Shortcuts),14.0,DIM,FACE,inner-48.0)
+    }
+    v.col("connections", ui.Box { w: .Fill, pad: ui.Insets.all(24.0), gap: 12.0, style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }) }) { v =>
+        v.text("title",t(s,.PageDownloads),v.style(tsf(18.0,TEXT,FACE_SEMIBOLD)))
         online_switch(mut v,s,inner-48.0)
-        para(mut v,s,"setup",s.lang.text(.WebSetup),12.5,DIM,FACE,inner-48.0)
+        lib_button(mut v,"services",t(s,.Setup),.Setup)
+        if s.setup { para(mut v,s,"setup",s.lang.text(.WebSetup),14.0,DIM,FACE,inner-48.0) }
     }
 }
 
@@ -329,6 +318,7 @@ fn lib_track_row(mut v: ui.View<Msg>, s: State, ix: u64) {
             }) { v =>
                 v.on_click(.PlayTrack(ix))
                 v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
+                    tile(mut v,row.id,active && s.player.playing,38.0)
                     v.col("names", ui.Box { w: .Fill, gap: 2.0 }) { v =>
                         v.text_box("title", lib_label(s, row.title), .Fill, .Hug, v.style(tsf(14.5, if active { GOLD } else { TEXT }, FACE_MEDIUM)))
                         v.text_box("meta", vt(s, meta), .Fill, .Hug, v.style(ts(12.0, DIM)))
@@ -346,7 +336,7 @@ fn lib_track_row(mut v: ui.View<Msg>, s: State, ix: u64) {
 fn lib_group_row(mut v: ui.View<Msg>, s: State, ix: u64) {
     match s.browse.rows[ix] {
         .Group(g) => {
-            v.col("grow-row", ui.Box {
+            v.col("grow-row$ix", ui.Box {
                 w: .Fill,
                 pad: ui.Insets.xy(13.0, 10.0),
                 gap: 3.0,
@@ -401,8 +391,13 @@ fn field_msg(target: FieldTarget, move text: str) -> Msg {
 
 fn inbox_text_field(mut v: ui.View<Msg>, s: State, key: str, label: Key, target: FieldTarget, value: str) {
     // `ui` paints field hints as raw runs, so the empty-state label is shaped here.
-    let placeholder = visual(s.lang.text(label), s.lang.rtl())
-    let font = ui.Font.aligned(13.5, FACE, .Left)
+    let placeholder = match target {
+        .Source => t(s,.FolderHint)
+        .Dest => t(s,.DestinationHint)
+        .Name => t(s,.LabelExample)
+        _ => ""
+    }
+    let font = ui.Font.aligned(14.0, FACE, if s.lang.rtl() { .Right } else { .Left })
     let style = v.style(ui.Style {
         bg: .Some(ink(SIDE)),
         color: .Some(ink(TEXT)),
@@ -414,10 +409,10 @@ fn inbox_text_field(mut v: ui.View<Msg>, s: State, key: str, label: Key, target:
         direction: s.lang.direction(),
     })
     v.col("wrap-${key}", ui.Box { w: .Fill, gap: 4.0 }) { v =>
-        v.text("fl", t(s, label), v.style(ts(11.5, DIM)))
+        v.text("fl", t(s, label), v.style(tsf(13.0, DIM,FACE_MEDIUM)))
         v.field(key, placeholder, value, ui.FieldSpec {
             w: .Fill,
-            h: .Fixed { pt: 32.0 },
+            h: .Fixed { pt: 38.0 },
             font: .Some(font),
             style,
         }, { move text => field_msg(target, text) })
@@ -425,7 +420,7 @@ fn inbox_text_field(mut v: ui.View<Msg>, s: State, key: str, label: Key, target:
 }
 
 fn inbox_tone_button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, fill: u32, fg: u32, move msg: Msg) {
-    let hover = if fill == RAISED || fill == SIDE { HOVER } else { fill }
+    let hover = if fill == RAISED || fill == SIDE { HOVER } else if fill == GOLD { 0xdacfff } else if fill == TEAL { 0xaffeeb } else { fill }
     let bg = if enabled { fill } else { SIDE }
     let fg_color = if enabled { fg } else { FAINT }
     v.col(key, ui.Box {
@@ -435,12 +430,12 @@ fn inbox_tone_button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, f
         style: v.style(ui.Style {
             bg: .Some(ink(bg)),
             hover_bg: .Some(ink(if enabled { hover } else { SIDE })),
-            pressed_bg: .Some(ink(LINE)),
-            radius: 8.0,
+            pressed_bg: .Some(ink(if enabled { hover } else { SIDE })),
+            radius: 12.0,
         }),
     }) { v =>
         if enabled { v.on_click(move msg) }
-        v.text("t", label, v.style(tsf(13.0, fg_color, FACE_MEDIUM)))
+        v.text("t", label, v.style(tsf(14.0, fg_color, FACE_MEDIUM)))
     }
 }
 
@@ -458,6 +453,7 @@ fn opt_num(n: u64) -> str {
 
 /// Turns the library thread's stable error codes into one readable sentence.
 fn action_error_logical(s: State, code: str) -> str {
+    if code == "picker" { return s.lang.text(.PickerError) }
     if code == "source-empty" { return s.lang.text(.ErrSourceEmpty) }
     if code == "source-missing" { return s.lang.text(.ErrSourceMissing) }
     if code == "source-unreadable" { return s.lang.text(.ErrSourceUnreadable) }
@@ -665,9 +661,14 @@ fn inbox_page(mut v: ui.View<Msg>, s: State, inner: f32) {
                     v.text("rejected", vt(s, "${s.inbox.rejected} ${s.lang.text(.InboxRejected)}"), v.style(ts(12.5, DIM)))
                 }
             }
+            v.row("choose",ui.Box { w: .Fill, gap: 10.0 }) { v =>
+                inbox_tone_button(mut v,"file",t(s,.PickFile),!s.inbox.staging,RAISED,TEXT,.SelectPath(1))
+                inbox_tone_button(mut v,"folder",t(s,.PickFolder),!s.inbox.staging,RAISED,TEXT,.SelectPath(2))
+            }
             inbox_text_field(mut v, s, "inbox-source", .InboxSource, .Source, s.inbox.source)
             v.row("stage-row", ui.Box { w: .Fill, gap: 10.0, align: .End }) { v =>
                 inbox_text_field(mut v, s, "inbox-dest", .InboxDest, .Dest, s.inbox.dest)
+                inbox_tone_button(mut v,"dest",t(s,.ChooseDest),!s.inbox.staging,RAISED,TEXT,.SelectPath(3))
                 let stage_label = if s.inbox.staging { t(s, .InboxStaging) } else { t(s, .InboxStage) }
                 inbox_tone_button(mut v, "inbox-stage-btn", stage_label, !s.inbox.staging, GOLD, BG, .StageImport)
             }
@@ -788,7 +789,7 @@ fn library_browse(mut v: ui.View<Msg>, s: State, inner: f32) {
                     lib_button(mut v, "back", t(s, .LibBack), .BackToGroups)
                 }
                 v.col("titles", ui.Box { w: .Fill, gap: 2.0 }) { v =>
-                    v.text("facet", t(s, s.browse.facet.key()), v.style(tsf(11.0, GOLD, FACE_MEDIUM)))
+                    if s.browse.in_group { v.text("facet", t(s, s.browse.facet.key()), v.style(tsf(12.0, GOLD, FACE_MEDIUM))) }
                     let title = if s.browse.in_group { lib_label(s, s.browse.group) } else { t(s, s.browse.facet.key()) }
                     v.text_box("title", title, .Fill, .Hug, v.style(tsf(20.0, TEXT, FACE_SEMIBOLD)))
                     if s.browse.in_group && !s.browse.detail.is_empty() {
@@ -810,7 +811,10 @@ fn library_browse(mut v: ui.View<Msg>, s: State, inner: f32) {
                 v.col("empty", ui.Box { w: .Fill, pad: ui.Insets.xy(4.0, 18.0), gap: 8.0 }) { v =>
                     v.text("t", t(s, .LibEmptyTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
                     para(mut v, s, "b", s.lang.text(.LibEmptyNote), 13.0, DIM, FACE, card_w - 36.0)
+                    inbox_tone_button(mut v,"add",t(s,.PageInbox),true,GOLD,BG,.Go(.Inbox))
                 }
+            } else if !s.browse.in_group && (s.browse.facet == .Albums || s.browse.facet == .Artists || s.browse.facet == .AlbumArtists) {
+                collection_grid(mut v,s,card_w-36.0)
             } else {
                 let n = s.browse.rows.len()
                 for ix in 0..n {
@@ -846,7 +850,7 @@ fn search_bar(mut v: ui.View<Msg>, s: State, inner: f32) {
     // `ui` paints field hints as raw runs, so the placeholder is shaped here and the field is
     // given the language's base direction.
     let placeholder = visual(s.lang.text(.SearchPlaceholder), s.lang.rtl())
-    let font = ui.Font.aligned(13.5, FACE, .Left)
+    let font = ui.Font.aligned(15.0, FACE, if s.lang.rtl() { .Right } else { .Left })
     let style = v.style(ui.Style {
         bg: .Some(ink(SIDE)),
         color: .Some(ink(TEXT)),
@@ -857,29 +861,12 @@ fn search_bar(mut v: ui.View<Msg>, s: State, inner: f32) {
         pad: ui.Insets.xy(10.0, 6.0),
         direction: s.lang.direction(),
     })
-    v.col("search-card", ui.Box {
-        w: .Fill,
-        pad: ui.Insets.xy(14.0, 10.0),
-        gap: 5.0,
-        style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 14.0 }),
-    }) { v =>
-        v.row("search-row", ui.Box { w: .Fill, gap: 10.0, align: .End }) { v =>
-            v.col("search-field", ui.Box { w: .Fill, gap: 4.0 }) { v =>
-                v.text("lbl", t(s, .SearchLabel), v.style(ts(11.5, DIM)))
-                v.field("q", placeholder, s.browse.query.clone(), ui.FieldSpec {
-                    w: .Fill,
-                    h: .Fixed { pt: 32.0 },
-                    font: .Some(font),
-                    style,
-                }, { move text => search_query_msg(text) })
-            }
-            if s.browse.searching() {
-                lib_button(mut v, "clear", t(s, .SearchClear), .ClearSearch)
-            }
-        }
-        if s.browse.searching() {
-            para(mut v, s, "hint", s.lang.text(.SearchHint), 11.5, FAINT, FACE, inner - 28.0)
-        }
+    v.row("search",ui.Box { w: fixed(std.f32.min(420.0,inner*0.48)),align: .Center,gap: 8.0 }) { v =>
+        glyph(mut v,"search-icon","\u{E721}",17.0,DIM)
+        v.field("q",placeholder,s.browse.query.clone(),ui.FieldSpec {
+            w: .Fill,h: fixed(40.0),font: .Some(font),style
+        }, { move text => search_query_msg(text) })
+        if s.browse.searching() { control(mut v,s,"clear",.SearchClear,"\u{E711}",true,false,.ClearSearch) }
     }
 }
 
@@ -931,9 +918,9 @@ fn search_results(mut v: ui.View<Msg>, s: State, inner: f32) {
 
 fn library_card(mut v: ui.View<Msg>, s: State, inner: f32) {
     v.col("library-page", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-        search_bar(mut v, s, inner)
         if s.browse.searching() {
             search_results(mut v, s, inner)
+            para(mut v,s,"hint",s.lang.text(.SearchHint),13.0,DIM,FACE,inner-28.0)
         } else {
             library_browse(mut v, s, inner)
         }
@@ -956,32 +943,39 @@ fn player_slider(mut v: ui.View<Msg>, s: State, key: str, width: f32, ratio: f32
     let w = if width < 10.0 { 10.0 } else { width }
     let r = if std.f32.is_finite(ratio) { std.f32.clamp(ratio, 0.0, 1.0) } else { 0.0 }
     let rtl = s.lang.rtl()
-    let fill_w = w * r
-    let rest_w = w - fill_w
+    let hot = v.hover_within(v.scope_id().child(key))
+    let over = glide(mut v,s,"hover-$key",if hot { 1.0 } else { 0.0 })
+    let shown = if volume || s.preview_seek is .Some(_) || !s.player.playing { r } else {
+        std.f32.clamp(glide(mut v,s,"position-${s.player.ticket}-${s.player.seek_seq}",r*w)/w,0.0,1.0)
+    }
+    let knob = 9.0 + 4.0*over
+    let fill_w = (w-knob) * shown
+    let rest_w = w - fill_w - knob
+    let thickness = 4.0+2.0*over
     v.col(key, ui.Box {
         w: .Fixed { pt: w },
-        h: .Fixed { pt: 16.0 },
-        style: v.style(ui.Style { bg: .Some(ink(LINE)), radius: 6.0 }),
+        h: .Fixed { pt: 24.0 },
     }) { v =>
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
             if ev.kind is .Cancel {
-                .None
+                .Some(.CancelScrub)
             } else {
                 let x = ev.ratio_x()
                 let logical = if rtl { 1.0 - x } else { x }
-                .Some(if volume { .SetVolume(logical) } else { .SeekRatio(logical) })
+                .Some(if volume { .SetVolume(logical) } else if ev.kind is .End { .SeekRatio(logical) } else { .Scrub(logical) })
             }
         })
         v.row("bar", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center }) { v =>
             if fill_w > 0.5 {
                 v.rect("fill", ui.Box {
                     w: .Fixed { pt: fill_w },
-                    h: .Fixed { pt: 16.0 },
+                    h: fixed(thickness),
                     style: v.style(ui.Style { bg: .Some(ink(fill)), radius: 6.0 }),
                 })
             }
+            v.rect("thumb",ui.Box { w: fixed(knob),h: fixed(knob),style: v.style(ui.Style { bg: .Some(ink(if hot { TEXT } else { fill })),corners: .Circle }) })
             if rest_w > 0.5 {
-                v.rect("rest", ui.Box { w: .Fixed { pt: rest_w }, h: .Fixed { pt: 16.0 } })
+                v.rect("rest", ui.Box { w: fixed(rest_w),h: fixed(thickness),style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 4.0 }) })
             }
         }
     }
@@ -993,24 +987,24 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
     let track = p.current()
     let bar_inner = win_w - 44.0
     let seek_w = if bar_inner > 112.0 { bar_inner - 112.0 } else { 120.0 }
-    let ratio = if p.duration_ms > 0 {
+    let ratio = if s.preview_seek is .Some(x) { x } else if p.duration_ms > 0 {
         (p.position_ms.to_f64() / p.duration_ms.to_f64()).to_f32()
     } else { 0.0 }
     let err_w = if bar_inner > 660.0 { bar_inner - 460.0 } else { 200.0 }
     v.col("player-bar", ui.Box {
         w: .Fill,
         h: .Hug,
-        pad: ui.Insets.xy(22.0, 10.0),
-        gap: 6.0,
-        style: v.style(ui.Style { bg: .Some(ink(SIDE)), border_w: 1.0, border: .Some(ink(LINE)) }),
+        pad: ui.Insets.xy(22.0, 12.0),
+        gap: 5.0,
+        style: v.style(ui.Style { bg: .Some(ink(0x20202c)) }),
     }) { v =>
         v.row("p-row", ui.Box { w: .Fill, align: .Center, gap: 14.0 }) { v =>
             if !p.art.is_none() && win_w > 720.0 {
                 v.image("album",ui.Size { w: 52.0, h: 52.0 },p.art)
-            }
+            } else { tile(mut v,if track is .Some(r) { r.id } else { 0 },p.playing,52.0) }
             v.col("p-info", ui.Box { w: .Fill, gap: 2.0 }) { v =>
+                v.on_click(.Go(if p.has { .Player } else { .Library }))
                 v.row("p-head",ui.Box { w: .Fill, gap: 10.0, align: .Center }) { v =>
-                    v.text("p-kicker", t(s, .PlayerNowPlaying), v.style(tsf(10.0, GOLD, FACE_MEDIUM)))
                     if p.has && s.online.enabled && win_w > 720.0 {
                         v.col("find",ui.Box { w: .Hug }) { v =>
                             v.on_click(.FindCurrent)
@@ -1034,21 +1028,22 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
                 }
             }
             v.row("p-transport", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { v =>
-                inbox_tone_button(mut v, "p-prev", t(s, .PlayerPrev), p.has_prev() || (p.has && p.repeat is .All), RAISED, TEXT, .PrevTrack)
-                let play_label = if p.playing { t(s, .PlayerPause) } else { t(s, .PlayerPlay) }
-                inbox_tone_button(mut v, "p-toggle", play_label, p.has, GOLD, BG, .TogglePlay)
-                inbox_tone_button(mut v, "p-next", t(s, .PlayerNext), p.has_next() || (p.has && p.repeat is .All), RAISED, TEXT, .NextTrack)
+                control(mut v,s,"prev",.PlayerPrev,if s.lang.rtl() { "\u{E893}" } else { "\u{E892}" },p.has_prev() || (p.has && p.repeat is .All),false,.PrevTrack)
+                let mix = !s.picks.busy && !s.picks.rows.is_empty()
+                control(mut v,s,"toggle",if p.playing { .PlayerPause } else if p.has { .PlayerPlay } else if mix { .PlayMix } else { .Explore },if p.playing { "\u{E769}" } else { "\u{E768}" },true,true,if p.has { .TogglePlay } else if mix { .PlayMix } else { .Go(.Library) })
+                control(mut v,s,"next",.PlayerNext,if s.lang.rtl() { "\u{E892}" } else { "\u{E893}" },p.has_next() || (p.has && p.repeat is .All),false,.NextTrack)
             }
-            v.row("p-volume", ui.Box { w: .Fixed { pt: 170.0 }, align: .Center, gap: 8.0 }) { v =>
-                v.col("p-vol-label", ui.Box { w: .Fixed { pt: 52.0 } }) { v =>
-                    v.text_box("l", t(s, .PlayerVolume), .Fill, .Hug, v.style(ts(11.5, DIM)))
-                }
-                player_slider(mut v, s, "p-vol-slider", 100.0, p.volume, GOLD, true)
+            v.row("p-volume", ui.Box { w: .Fill, align: .Center,justify: .End,gap: 8.0 }) { v =>
+                control(mut v,s,"mute",if p.volume == 0.0 { .Unmute } else { .Mute },if p.volume == 0.0 { "\u{E74F}" } else { "\u{E995}" },true,false,.Mute)
+                player_slider(mut v, s, "p-vol-slider", 112.0, p.volume, GOLD, true)
+                v.text_box("percent","${(p.volume*100.0).to_u64()}%",fixed(44.0),.Hug,v.style(ts(13.0,DIM)))
+                control(mut v,s,"queue",.Queue,"\u{E8FD}",true,false,.OpenQueue)
             }
         }
         v.row("p-progress", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
             v.col("p-pos", ui.Box { w: .Fixed { pt: 46.0 } }) { v =>
-                v.text_box("t", vt(s, duration_text(p.position_ms)), .Fill, .Hug, v.style(ts(11.0, FAINT)))
+                let ms = if s.preview_seek is .Some(x) { (x.to_f64()*p.duration_ms.to_f64()).to_u64() } else { p.position_ms }
+                v.text_box("t", vt(s, duration_text(ms)), .Fill, .Hug, v.style(ts(12.0, DIM)))
             }
             player_slider(mut v, s, "p-seek", seek_w, ratio, GOLD, false)
             v.col("p-dur", ui.Box { w: .Fixed { pt: 46.0 } }) { v =>
@@ -1060,20 +1055,25 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
 
 fn lists_page(mut v: ui.View<Msg>, s: State) {
     let l = s.lists
+    let available = v.width() - 310.0
     let enabled = l.ready && !l.busy
     let unique = enabled && !l.name.trim().is_empty()
     for item in l.book.items { if item.name == l.name.trim() { unique = false } }
+    v.col("builder",ui.Box { w: .Fill,pad: ui.Insets.all(18.0),gap: 12.0,style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 18.0 }) }) { v =>
+    if l.book.items.is_empty() { para(mut v,s,"help",s.lang.text(.ListHelp),15.0,DIM,FACE,available-36.0) }
     v.row("fields", ui.Box { w: .Fill, gap: 12.0 }) { v =>
         inbox_text_field(mut v, s, "name", .ListName, .Name, l.name)
         inbox_text_field(mut v, s, "rule", .ListRule, .Rule, l.rule)
     }
     v.row("actions", ui.Box { w: .Fill, gap: 6.0 }) { v =>
         inbox_tone_button(mut v, "new", t(s,.ListCreate), unique, GOLD, BG, .ListEdit(.Create))
-        inbox_tone_button(mut v, "rename", t(s,.ListRename), unique && !l.book.items.is_empty(), RAISED, TEXT, .ListEdit(.Rename))
-        inbox_tone_button(mut v, "undo", t(s,.ListUndo), enabled && !l.undo.is_empty(), RAISED, TEXT, .ListEdit(.Undo))
-        inbox_tone_button(mut v, "redo", t(s,.ListRedo), enabled && !l.redo.is_empty(), RAISED, TEXT, .ListEdit(.Redo))
+        if !l.book.items.is_empty() { inbox_tone_button(mut v, "rename", t(s,.ListRename), unique, RAISED, TEXT, .ListEdit(.Rename)) }
+        if !l.undo.is_empty() { inbox_tone_button(mut v, "undo", t(s,.ListUndo), enabled, RAISED, TEXT, .ListEdit(.Undo)) }
+        if !l.redo.is_empty() { inbox_tone_button(mut v, "redo", t(s,.ListRedo), enabled, RAISED, TEXT, .ListEdit(.Redo)) }
+    }
     }
     if l.failed { v.text("failure", t(s,.ListFailed), v.style(ts(13.0, RED))) }
+    if l.book.items.is_empty() { return }
     v.row("lists", ui.Box { w: .Fill, gap: 12.0 }) { v =>
         v.col("rail", ui.Box { w: .Fixed { pt: 158.0 }, gap: 6.0 }) { v =>
             for i in 0..l.book.items.len() {
@@ -1087,6 +1087,8 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
             if l.index < l.book.items.len() {
                 let item = l.book.items[l.index]
                 let manual = item.rule.is_empty()
+                v.text_box("selected",vt(s,item.name),.Fill,.Hug,v.style(tsf(22.0,TEXT,FACE_BOLD)))
+                if manual && l.rows.is_empty() && !l.busy { para(mut v,s,"help",s.lang.text(.EmptyList),14.0,DIM,FACE,available-190.0) }
                 v.row("tools", ui.Box { w: .Fill, gap: 8.0 }) { v =>
                     if manual {
                         let add = if s.player.current() is .Some(tr) { !item.ids.contains(tr.id) } else { false }
@@ -1094,7 +1096,14 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
                     } else {
                         v.text_box("rule", vt(s,item.rule), .Fill, .Hug, v.style(ts(14.0, GOLD)))
                     }
-                    inbox_tone_button(mut v, "delete", t(s,.ListDelete), enabled, RED_BG, RED, .ListEdit(.Delete))
+                    if !s.deleting_list { inbox_tone_button(mut v,"delete",t(s,.ListDelete),enabled,RED_BG,RED,.ConfirmDelete) }
+                }
+                if s.deleting_list {
+                    v.row("ask",ui.Box { w: .Fill,align: .Center,gap: 10.0 }) { v =>
+                        v.text("warning",t(s,.ConfirmDelete),v.style(ts(14.0,TEXT)))
+                        inbox_tone_button(mut v,"cancel",t(s,.CancelFile),true,RAISED,TEXT,.ConfirmDelete)
+                        inbox_tone_button(mut v,"confirm",t(s,.ListDelete),enabled,RED_BG,RED,.ListEdit(.Delete))
+                    }
                 }
                 if l.busy && l.rows.is_empty() {
                     v.text("loading", t(s,.PlayerLoading), v.style(ts(13.0, DIM)))
@@ -1108,6 +1117,7 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
                     for k in l.offset..end {
                         let tr = l.rows[k]
                         v.row("song$k", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { v =>
+                            tile(mut v,tr.id,s.player.is_current(tr.id) && s.player.playing,40.0)
                             v.col("play", ui.Box { w: .Fill, pad: ui.Insets.all(9.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)), hover_bg: .Some(ink(HOVER)), radius: 8.0 }) }) { v =>
                                 v.on_click(.ListPlay(k))
                                 v.text_box("title", lib_label(s,tr.title), .Fill, .Hug, v.style(ts(14.0, if s.player.is_current(tr.id) { GOLD } else { TEXT })))
@@ -1134,7 +1144,11 @@ fn online_switch(mut v: ui.View<Msg>, s: State, w: f32) {
 
 fn downloads(mut v: ui.View<Msg>, s: State, inner: f32) {
     let o = s.online
-    online_switch(mut v,s,inner)
+    v.col("privacy-card",ui.Box { w: .Fill,gap: 12.0,pad: ui.Insets.all(22.0),style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 20.0 }) }) { v =>
+        glyph(mut v,"online","\u{E774}",28.0,TEAL)
+        v.text("title",t(s,.OnlineHelp),v.style(tsf(22.0,TEXT,FACE_BOLD)))
+        online_switch(mut v,s,inner-44.0)
+    }
     if !o.enabled { return }
     inbox_text_field(mut v,s,"web-query",.WebQuery,.WebQuery,o.query)
     let ready = !o.busy && !o.query.trim().is_empty()
@@ -1202,14 +1216,15 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
     match s.page {
         .Home => {
             let p = s.player
-            v.col("hero", ui.Box { w: .Fill, pad: ui.Insets.xy(26.0, 24.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 18.0 }) }) { v =>
+            v.row("feature",ui.Box { w: .Fill,align: .Center,gap: 22.0,pad: ui.Insets.xy(30.0,24.0),
+                style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x30294f),to: ink(0x693c72),vertical: false }),radius: 24.0 }) }) { v =>
+            v.col("hero", ui.Box { w: .Fill, gap: 12.0 }) { v =>
                 if p.has {
                     let row = p.queue[p.index]
                     v.row("now",ui.Box { w: .Fill,gap: 18.0,align: .Center }) { v =>
-                        if !p.art.is_none() { v.image("art",ui.Size { w: 112.0,h: 112.0 },p.art) }
                         v.col("info",ui.Box { w: .Fill,gap: 6.0 }) { v =>
-                            v.text("queue",t(s,.Queue),v.style(tsf(12.0,TEAL,FACE_MEDIUM)))
-                            v.text_box("title",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(24.0,TEXT,FACE_BOLD)))
+                            v.text("queue",t(s,.PlayerNowPlaying),v.style(tsf(13.0,TEAL,FACE_MEDIUM)))
+                            v.text_box("title",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(32.0,TEXT,FACE_BOLD)))
                             v.text_box("artist",lib_label(s,row.artist),.Fill,.Hug,v.style(ts(15.0,DIM)))
                         }
                     }
@@ -1217,21 +1232,44 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
                         inbox_tone_button(mut v,"play",t(s,if p.playing { .PlayerPause } else { .PlayerPlay }),true,GOLD,BG,.TogglePlay)
                         inbox_tone_button(mut v,"player",t(s,.PagePlayer),true,SIDE,TEXT,.Go(.Player))
                     }
+                } else if !s.picks.rows.is_empty() {
+                    let first = s.picks.rows[0].track
+                    v.text("suggested",t(s,.Featured),v.style(tsf(14.0,TEAL,FACE_MEDIUM)))
+                    v.text_box("title",lib_label(s,first.title),.Fill,.Hug,v.style(tsf(32.0,TEXT,FACE_BOLD)))
+                    v.text_box("artist",lib_label(s,first.artist),.Fill,.Hug,v.style(ts(16.0,TEXT)))
+                    v.row("deeds",ui.Box { gap: 10.0 }) { v =>
+                        inbox_tone_button(mut v,"play",t(s,.PlayMix),!s.picks.busy,GOLD,BG,.PlayMix)
+                        inbox_tone_button(mut v,"browse",t(s,.Explore),true,SIDE,TEXT,.Go(.Library))
+                    }
                 } else {
-                    v.text("kicker", t(s, .Kicker), v.style(tsf(12.0, GOLD, FACE_MEDIUM)))
-                    v.text("title", t(s, .HeroTitle), v.style(tsf(26.0, TEXT, FACE_BOLD)))
-                    para(mut v, s, "line", s.lang.text(.HeroBody), 14.0, DIM, FACE, inner - 52.0)
+                    v.text("kicker", t(s, .BrandAlt), v.style(tsf(16.0, TEAL, FACE_MEDIUM)))
+                    v.text("title", t(s,if s.picks.rows.is_empty() { .StartHere } else { .HeroTitle }), v.style(tsf(if inner < 790.0 { 25.0 } else { 32.0 }, TEXT, FACE_BOLD)))
+                    para(mut v, s, "line", s.lang.text(.HeroBody), 15.0, 0xe1daef, FACE, inner - 280.0)
                     v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { v =>
-                        inbox_tone_button(mut v,"library",t(s,.PageLibrary),true,TEAL,BG,.Go(.Library))
-                        inbox_tone_button(mut v,"import",t(s,.PageInbox),true,SIDE,TEXT,.Go(.Inbox))
+                        inbox_tone_button(mut v,"import",t(s,.PageInbox),true,GOLD,BG,.Go(.Inbox))
+                        inbox_tone_button(mut v,"library",t(s,.Explore),true,SIDE,TEXT,.Go(.Library))
                     }
                 }
+            }
+            if p.has && !p.art.is_none() { v.image("cover",ui.Size { w: 164.0,h: 164.0 },p.art) }
+            else { record_art(mut v,s,if inner < 790.0 { 150.0 } else { 184.0 }) }
+            }
+            v.row("shortcuts",ui.Box { w: .Fill,gap: 12.0 }) { v =>
+                shortcut(mut v,s,"albums",.FacetAlbums,"\u{E93C}",0xffabbd,.BrowseFacet(.Albums))
+                shortcut(mut v,s,"artists",.FacetArtists,"\u{E77B}",TEAL,.BrowseFacet(.Artists))
+                shortcut(mut v,s,"lists",.PagePlaylists,"\u{E90B}",GOLD,.Go(.Playlists))
             }
             recommendations(mut v, s)
         }
         .Settings => {
             language_card(mut v, s, inner)
-            gate_card(mut v, s, inner)
+            v.row("about",ui.Box { w: .Fill,align: .Center,gap: 12.0 }) { v =>
+                inbox_tone_button(mut v,"details",t(s,.Diagnostics),true,RAISED,TEXT,.Diagnostics)
+                v.text("version",t(s,.Version),v.style(ts(13.0,DIM)))
+                pill(mut v,"privacy",t(s,.NoTelemetry),true)
+                lib_button(mut v,"quit",t(s,.Quit),.Quit)
+            }
+            if s.diagnostics || !s.catalog.ok { gate_card(mut v,s,inner) }
         }
         .Player => player_page(mut v,s,inner)
         .Library => library_card(mut v, s, inner)
@@ -1243,6 +1281,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
 
 pub fn draw(mut v: ui.View<Msg>, s: State) {
     let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 102 },ctrl,.FocusSearch)
     v.key(.Left,ctrl,.PrevTrack)
     v.key(.Right,ctrl,.NextTrack)
     v.key(.Space,ctrl,.TogglePlay)
@@ -1251,54 +1290,27 @@ pub fn draw(mut v: ui.View<Msg>, s: State) {
         v.key(.Left,ui.Mods {},.Skip(false))
         v.key(.Right,ui.Mods {},.Skip(true))
     }
-    let inner = v.width() - 264.0 - 68.0
+    let width = v.width()
+    let rail = if width < 1050.0 { 192.0f32 } else { 218.0f32 }
+    let pad = if width < 1050.0 { 20.0f32 } else { 32.0f32 }
+    let inner = width - rail - pad*2.0
     let root = v.style(ui.Style { bg: .Some(ink(BG)), direction: s.lang.direction() })
-    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { v =>
-        // The sidebar. In Persian it moves to the right and its labels align right.
-        v.col("side", ui.Box { w: .Fixed { pt: 264.0 }, h: .Fill, pad: ui.Insets.xy(18.0, 24.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
-            v.col("brand", ui.Box { w: .Fill, gap: 0.0, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-                v.text("name", t(s, .BrandMain), v.style(tsf(36.0, TEXT, FACE_BOLD)))
-                v.text("fa", t(s, .BrandAlt), v.style(tsf(18.0, GOLD, FACE_MEDIUM)))
-                v.text("sub", t(s, .BrandTagline), v.style(ts(12.0, FAINT)))
-            }
-            v.space()
-            v.text("sec-lib", t(s, .SectionLibrary), v.style(tsf(11.0, FAINT, FACE_MEDIUM)))
-            nav_item(mut v, "home", .Home, t(s, .PageHome), s.page)
-            nav_item(mut v, "library", .Library, t(s, .PageLibrary), s.page)
-            nav_item(mut v, "playlists", .Playlists, t(s, .PagePlaylists), s.page)
-            nav_item(mut v, "player", .Player, t(s,.PagePlayer), s.page)
-            v.space()
-            v.text("sec-work", t(s, .SectionWork), v.style(tsf(11.0, FAINT, FACE_MEDIUM)))
-            nav_item(mut v, "inbox", .Inbox, t(s, .PageInbox), s.page)
-            nav_item(mut v, "downloads", .Downloads, t(s, .PageDownloads), s.page)
-            v.space()
-            nav_item(mut v, "settings", .Settings, t(s, .PageSettings), s.page)
-            v.text("lang-label", t(s, .LangTitle), v.style(ts(11.0, FAINT)))
-            v.button("lang", vt(s, s.lang.other().name()), .SetLang(s.lang.other()))
-            v.text("version", t(s, .Version), v.style(ts(11.0, FAINT)))
-        }
-        // The page.
-        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 18.0, pad: ui.Insets.xy(34.0, 28.0) }) { v =>
-            v.row("top", ui.Box { w: .Fill, align: .Center }) { v =>
-                v.col("titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
-                    let title = t(s, s.page.key())
-                    v.text("crumb", vt(s, "NAVA  /  ${s.lang.text(s.page.key())}"), v.style(ts(12.0, GOLD)))
-                    v.text("title", title, v.style(tsf(28.0, TEXT, FACE_SEMIBOLD)))
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { v =>
+        v.row("workspace",ui.Box { w: .Fill,h: .Fill }) { v =>
+            sidebar(mut v,s,rail)
+            v.col("main",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets.xy(pad,20.0),gap: 18.0 }) { v =>
+                let progress = arrival(mut v,s)
+                v.row("top",ui.Box { w: .Fill,align: .Center,gap: 10.0 }) { v =>
+                    v.text_box("title",t(s,s.page.key()),.Fill,.Hug,v.style(tsf(28.0,TEXT,FACE_BOLD)))
+                    search_bar(mut v,s,inner)
+                    if s.page != .Inbox && s.page != .Home { inbox_tone_button(mut v,"add",t(s,.PageInbox),true,RAISED,GOLD,.Go(.Inbox)) }
                 }
-                v.row("badges", ui.Box { gap: 8.0, align: .Center }) { v =>
-                    pill(mut v, "offline", t(s, .OfflineFirst), true)
-                    pill(mut v, "telemetry", t(s, .NoTelemetry), true)
-                }
-            }
-            v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { v =>
-                body(mut v, s, inner)
-            }
-            player_bar(mut v, s, inner)
-            v.row("foot", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { v =>
-                para(mut v, s, "l", s.lang.text(.FootNote), 12.0, FAINT, FACE, inner - 120.0)
-                v.col("grow", ui.Box { w: .Fill }) { v => v.space() }
-                v.button("quit", t(s, .Quit), .Quit)
+                v.scroll(s.lang.text(s.page.key()),ui.Box { w: .Fill,h: .Fill,gap: 16.0,
+                    pad: ui.Insets { top: 12.0*(1.0-progress),left: 0.0,right: 0.0,bottom: 14.0 },
+                    style: v.style(ui.Style { opacity: 0.32 + 0.68*progress })
+                }) { v => body(mut v,s,inner) }
             }
         }
+        player_bar(mut v,s,width)
     }
 }

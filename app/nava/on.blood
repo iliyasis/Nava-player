@@ -4,6 +4,19 @@ namespace nava
 
 /// Messages that come from the window itself.
 pub enum Msg {
+    FocusSearch
+    BrowseFacet(Facet)
+    Setup
+    ConfirmDelete
+    Gain(u64,f64)
+    OpenQueue
+    PlayMix
+    SelectPath(u8)
+    Diagnostics
+    Calm
+    Mute
+    Scrub(f32)
+    CancelScrub
     EditCurrent
     FileAction(bool)
     CancelFile
@@ -84,7 +97,43 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
+        .Setup => { s.setup = !s.setup }
+        .BrowseFacet(f) => {
+            s.go(.Library)
+            s.open_facet(f)
+        }
+        .ConfirmDelete => { s.deleting_list = !s.deleting_list }
+        .FocusSearch => {
+            s.go(.Library)
+            cmds.focus(ui.key("root").child("workspace").child("main").child("top").child("search").child("q"))
+        }
+        .OpenQueue => { s.player.panel = .Queue; s.go(.Player) }
+        .PlayMix => if !s.picks.busy && !s.picks.rows.is_empty() {
+            let tracks: Vec<TrackRow> = []
+            for pick in s.picks.rows { tracks.push(copy_track(pick.track)) }
+            s.player.queue = tracks
+            s.player.has = true
+            s.player.index = 0
+            s.player.new_order()
+            s.play_at(0)
+        }
+        .Gain(i,value) => if i <= 10 && value.is_finite() {
+            let old = if i == 10 { s.player.curve.preamp } else { s.player.curve.bands[i] }
+            if old != value { s.player.adjust(i,value-old) }
+        }
+        .SelectPath(mode) => if !s.inbox.staging { s.picker = mode }
+        .Calm => { s.calm = !s.calm }
+        .Diagnostics => { s.diagnostics = !s.diagnostics }
+        .Mute => {
+            if s.player.volume > 0.0 {
+                s.previous_volume = s.player.volume
+                s.set_volume(0.0)
+            } else { s.set_volume(s.previous_volume) }
+        }
+        .Scrub(x) => if s.player.has { s.preview_seek = .Some(x) }
+        .CancelScrub => { s.preview_seek = .None }
         .Panel(panel) => {
+            s.editor.confirm = .None
             s.player.panel = panel
             if panel is .Metadata && s.editor.base.id == 0 { s.edit_current() }
         }
@@ -173,8 +222,11 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ListName(text) => { s.lists.name = text }
         .ListRule(text) => { s.lists.rule = text }
-        .ListEdit(edit) => s.edit_list(edit)
-        .ListOpen(i) => s.lists.select(i)
+        .ListEdit(edit) => {
+            if !(edit is .Delete) || s.deleting_list { s.edit_list(edit) }
+            s.deleting_list = false
+        }
+        .ListOpen(i) => { s.deleting_list = false; s.lists.select(i) }
         .ListPage(offset) => if !s.lists.busy && offset < s.lists.rows.len() { s.lists.offset = offset }
         .ListPlay(i) => s.play_list(i)
         .Go(p) => s.go(p)
@@ -184,7 +236,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .BackToGroups => s.close_group()
         .BrowsePrev => s.step_browse(-1)
         .BrowseNext => s.step_browse(1)
-        .SearchQuery(text) => s.set_search(text)
+        .SearchQuery(text) => {
+            if s.page != .Library { s.go(.Library) }
+            s.set_search(text)
+        }
         .ClearSearch => s.clear_search()
         .ImportSource(text) => s.set_import_source(text)
         .ImportDest(text) => s.set_import_dest(text)
@@ -201,11 +256,69 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .TogglePlay => s.toggle_play()
         .PrevTrack => s.prev_track()
         .NextTrack => s.next_track()
-        .SeekRatio(ratio) => s.seek_ratio(ratio)
+        .SeekRatio(ratio) => { s.preview_seek = .None; s.seek_ratio(ratio) }
         .SetVolume(v) => s.set_volume(v)
         .Beat => {}
         .Quit => cmds.quit()
     }
+}
+
+test "scrubbing previews without interrupting sound and commits only once" {
+    let s = State {}
+    let c = ui.Cmds.new<Msg>()
+    s.browse.rows.push(.Track(TrackRow { id: 1, path: "a.wav", duration_ms: 60000 }))
+    s.play_row(0)
+    on(mut s,.Scrub(0.5),mut c)
+    on(mut s,.Scrub(0.8),mut c)
+    assert s.player.seek_seq == 0 && s.preview_seek is .Some(_)
+    on(mut s,.CancelScrub,mut c)
+    assert s.player.seek_seq == 0 && s.preview_seek is .None
+    on(mut s,.Scrub(0.2),mut c)
+    on(mut s,.SeekRatio(0.25),mut c)
+    assert s.player.seek_seq == 1 && s.player.seek_target == 15000 && s.preview_seek is .None
+    on(mut s,.SetVolume(0.73),mut c)
+    on(mut s,.Mute,mut c)
+    assert s.player.volume == 0.0
+    on(mut s,.Mute,mut c)
+    assert s.player.volume == 0.73
+}
+
+test "home shortcuts, player controls and search route to their intended views" {
+    let s = State {}
+    let c = ui.Cmds.new<Msg>()
+    s.picks.busy = false
+    for i in 1u64..4 {
+        s.picks.rows.push(Pick { track: TrackRow { id: i,path: "$i.wav" }, reason: .Discover,score: 0 })
+    }
+    on(mut s,.PlayMix,mut c)
+    assert s.player.queue.len() == 3 && s.player.is_current(1) && s.player.playing
+    on(mut s,.Panel(.Equalizer),mut c)
+    on(mut s,.Gain(1,6.0),mut c)
+    on(mut s,.Gain(10,-4.0),mut c)
+    assert s.player.curve.bands[1] == 6.0 && s.player.curve.preamp == -4.0
+    on(mut s,.OpenQueue,mut c)
+    assert s.page is .Player && s.player.panel is .Queue
+    on(mut s,.SearchQuery("هنرمند:پریسا"),mut c)
+    assert s.page is .Library && s.browse.searching()
+    on(mut s,.BrowseFacet(.Artists),mut c)
+    assert s.browse.facet is .Artists && !s.browse.searching()
+    on(mut s,.Calm,mut c)
+    assert s.preferences().calm
+}
+
+test "playlist removal needs confirmation for the selected list" {
+    let s = State {}
+    let c = ui.Cmds.new<Msg>()
+    s.lists.ready = true
+    s.lists.book.items.push(Playlist { name: "Mix",rule: "" })
+    on(mut s,.ListEdit(.Delete),mut c)
+    assert s.lists.book.items.len() == 1
+    on(mut s,.ConfirmDelete,mut c)
+    on(mut s,.Go(.Home),mut c)
+    assert !s.deleting_list
+    on(mut s,.ConfirmDelete,mut c)
+    on(mut s,.ListEdit(.Delete),mut c)
+    assert s.lists.book.items.is_empty() && !s.deleting_list
 }
 
 test "on is pure: navigation, language and quit need no outside world" {

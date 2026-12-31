@@ -5,6 +5,7 @@ namespace nava
 /// What `settings.json` remembers now; later branches add fields with defaults.
 @derive(std.Json)
 pub struct Saved {
+    pub calm: bool = false
     pub lang: str = ""
     pub online: bool = false
     pub volume: f32 = 0.35
@@ -20,11 +21,12 @@ fn State.preferences(s: State) -> Saved {
     for db in p.curve.bands { gains.push(db) }
     gains.push(p.curve.preamp)
     let mode = match p.repeat { .Off => "", .All => "all", .One => "one" }
-    Saved { lang: s.lang.code().clone(), online: s.online.enabled, volume: p.volume,
+    Saved { lang: s.lang.code().clone(), online: s.online.enabled, volume: p.volume, calm: s.calm,
         shuffle: p.shuffle, repeat_mode: mode, preset: p.preset.clone(), gains }
 }
 
 fn State.restore_audio(mut s: State, saved: Saved) {
+    s.calm = saved.calm
     s.set_volume(saved.volume)
     s.player.shuffle = saved.shuffle
     s.player.repeat = match saved.repeat_mode { "one" => .One, "all" => .All, _ => .Off }

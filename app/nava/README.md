@@ -2,6 +2,16 @@
 
 Nava is an offline-first music player for Windows, written in [Blood](https://blood-lang.org) 0.0.23. It is the rewrite of Bloodify on the same architecture: a pure model with `state` / `on` / `draw`, and threads that talk only through channels.
 
+### Previewing the redesigned interface
+
+Run `powershell -ExecutionPolicy Bypass -File app\nava\build.ps1 -Preview` from the repository root to build `out\Nava-Preview\Nava.exe` alongside the regular build. Pass `--home DIR` for a separate test library. The preview otherwise shares the usual Nava data directory.
+
+- **Add music** is the import inbox. Choose a file or folder in the Windows picker, paste a path, or drop files on the window. Select **Review tracks**, check the metadata and approve the copy or move. Cancelling the picker leaves the form unchanged.
+- Search from the top of any page. **Ctrl+F** opens Library search. Both `artist:Parisa genre:Jazz` and `هنرمند:پریسا سبک:جاز` are supported. Home shortcuts open the album and artist grids or playlists. Album previews use embedded square artwork from a representative local file. The grid displays a placeholder when a cover is unavailable.
+- **Play selection** queues the current recommendations. Drag the timeline to preview a time and release to seek. The speaker button mutes and restores volume. The queue button always opens the Queue tab.
+- In **Player → Equalizer**, drag the vertical faders to adjust individual bands or the preamp. Flat resets the curve. **Settings → Reduce motion** disables interface springs and decorative playback motion. The audio spectrum remains available on its own tab.
+- **Settings → Library diagnostics** shows database status. **Connect services** displays optional online configuration.
+
 Home shows up to eight tracks and a reason for each. Clicking a suggestion replaces the queue with that one track. Library and search queue the current page; Playlists queues the entire list. Navigating away or editing the list preserves the queue.
 
 ## Optional online tools
