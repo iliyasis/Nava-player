@@ -352,13 +352,14 @@ priv fn grouped_one(mut c: Catalog, field: str, offset: u64, limit: u64) -> Grou
 
 priv fn grouped_two(mut c: Catalog, first: str, second: str, offset: u64, limit: u64) -> GroupSlice needs { std.sys.Fs } fails { bsqlite.Error } {
     let total = found_count(c.db.query("SELECT count(*) FROM (SELECT 1 FROM tracks GROUP BY ${first}, ${second})")?)
-    let rows = c.db.query("SELECT ${first}, ${second}, count(*) FROM tracks GROUP BY ${first}, ${second} ORDER BY ${first} COLLATE NOCASE, ${second} COLLATE NOCASE LIMIT ${limit} OFFSET ${offset}")?
+    let rows = c.db.query("SELECT ${first}, ${second}, count(*), min(path) FROM tracks GROUP BY ${first}, ${second} ORDER BY ${first} COLLATE NOCASE, ${second} COLLATE NOCASE LIMIT ${limit} OFFSET ${offset}")?
     let out: Vec<GroupRow> = []
     for row in rows.rows {
         let name = match row.vals[0].as_str() { .Some(v) => v.clone(), .None => "" }
         let detail = match row.vals[1].as_str() { .Some(v) => v.clone(), .None => "" }
         let count = if row.vals[2].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
-        out.push(GroupRow { name, detail, count })
+        let sample_path = match row.vals[3].as_str() { .Some(v) => v.clone(), .None => "" }
+        out.push(GroupRow { name, detail, count, sample_path })
     }
     GroupSlice { total, rows: out }
 }

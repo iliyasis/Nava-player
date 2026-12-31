@@ -3,6 +3,7 @@ namespace nava
 
 /// The small C helper in `win/locale.c` reads the Windows UI language and user locale.
 pub extern service NativeLocale {
+    fn pick(host: u64, mode: i32, mut path: [u8]) -> i32 = "nv_pick"
     fn input(host: u64, mut path: [u8]) -> i32 = "nv_input"
     fn is_persian() -> i32 = "nv_locale_is_persian"
 }

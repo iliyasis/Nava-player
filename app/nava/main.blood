@@ -50,7 +50,23 @@ fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std
             .Recommend(q) => { let _ = news.try_send(.Picks(cat.recommend(q))) }
             .Browse(req) => {
                 let page = cat.browse(req)
+                let albums: Vec<str> = []
+                if req.facet == .Albums && !req.in_group && req.query.trim().is_empty() {
+                    for row in page.rows {
+                        if row is .Group(g) { albums.push(g.sample_path.clone()) }
+                    }
+                }
                 let _ = news.try_send(.Page(move page))
+                // Deliver the grid before opening local files. Yield to any queued command.
+                for i in 0..std.num.min(25u64,albums.len()) {
+                    if inbox.len() > 0 { break }
+                    if albums[i].is_empty() { continue }
+                    let tags = sound.read_tags(albums[i]) ?? continue
+                    let pixels = embedded_art(tags)
+                    if !pixels.is_empty() {
+                        let _ = news.try_send(.AlbumArt { req: req.req, index: i, pixels })
+                    }
+                }
             }
             .Import(req) => {
                 let summary = stage_folder(mut cat, req, default_dest.clone())
@@ -167,6 +183,7 @@ fn fonts_dir() -> str needs { std.sys.Process, std.sys.Fs } {
 
 /// Registers the bundled Vazirmatn files on the user face slots `draw` uses.
 fn install_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Process, std.sys.Fs } {
+    r.font(22,"Segoe MDL2 Assets",0)
     let dir = fonts_dir()
     if dir.is_empty() { return }
     for (face, file, weight) in [
@@ -267,6 +284,22 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             )
 
             let host = r.window_handle(ui.app.MAIN)
+            if host != 0 && s.picker > 0 {
+                let mode = s.picker
+                s.picker = 0
+                let n = NativeLocale.pick(host,mode.to_i32(),mut path_buf)
+                if n > 0 {
+                    let path = std.text.from_utf8_lossy(path_buf[..n.to_u64()])
+                    if mode == 3 { s.set_import_dest(path) }
+                    else {
+                        s.set_import_source(path)
+                        s.inbox.mode = .Copy
+                    }
+                    s.inbox.action_error = ""
+                    s.inbox.notice = .None
+                } else if n < 0 { s.inbox.action_error = "picker" }
+                r.invalidate(ui.app.MAIN)
+            }
             for _ in 0u64..32 {
                 let event = NativeLocale.input(host,mut path_buf)
                 if event == 0 { break }
@@ -290,6 +323,12 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             if s.lists.req != sent_lists {
                 let _ = orders.try_send(.Lists(s.lists.request()))
                 sent_lists = s.lists.req
+            }
+            if (s.browse.req != sent_req || s.page != .Library) && !s.browse.covers.is_empty() {
+                let old = std.mem.replace(mut s.browse.covers,[])
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    for id in old { if !id.is_none() { w.release_image(id) } }
+                }
             }
             if s.browse.req != sent_req {
                 let _ = orders.try_send(.Browse(BrowseRequest {
@@ -418,6 +457,14 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 for x in move got {
                     if x is .Samples { ticket, wave } {
                         if visual && frames.len() < 2 { let _ = frames.try_send(.Wave { ticket, wave: wave.clone() }) }
+                    } else if x is .AlbumArt { req, index, pixels } {
+                        if s.page == .Library && req == s.browse.req && index < s.browse.rows.len() && index < 25 {
+                            while s.browse.covers.len() <= index { s.browse.covers.push(ui.ImageId.none()) }
+                            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                                if !s.browse.covers[index].is_none() { w.release_image(s.browse.covers[index]) }
+                                s.browse.covers[index] = w.upload_image(pixels,192,192)
+                            }
+                        }
                     } else { s.hear(move x) }
                 }
                 if visual && !s.player.picture.is_empty() {
@@ -463,6 +510,9 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let _ = net.join()
         let _ = t.join()
         let _ = pd.join()
+        let _ = r.with_window(ui.app.MAIN) { mut w =>
+            for id in s.browse.covers { if !id.is_none() { w.release_image(id) } }
+        }
         if !s.player.art.is_none() {
             let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.player.art) }
         }
@@ -749,7 +799,7 @@ pub fn main() -> u8 {
                 return run_app(args[1].clone())
             }
             if args[0] == "--version" {
-                say("nava 0.1.0-rc.2\n")
+                say("nava 0.1.0-ui-preview\n")
                 return 0
             }
             say("usage: Nava [--probe [DIR]] [--lang] [--import SOURCE [DEST] [HOME]] [--inbox [HOME]] [--approve ID [copy|move] [HOME]] [--reject ID [HOME]] [--search QUERY [HOME]] [--play PATH [--silent]] [--home DIR] [--version]\n")

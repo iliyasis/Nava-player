@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\..\.."
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\build.ps1"
 if ($LASTEXITCODE) { throw 'Release build failed' }
-$name = 'Nava-0.1.0-rc.2-x64'
+$name = 'Nava-0.1.0-ui-preview-x64'
 $dest = "$PWD\out\release"
 New-Item -ItemType Directory -Force $dest | Out-Null
 $stage = Join-Path $env:TEMP ([guid]::NewGuid().ToString())

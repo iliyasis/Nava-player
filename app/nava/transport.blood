@@ -40,13 +40,18 @@ fn read_sidecar(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError }
     std.text.from_utf8_lossy(data.into_vec())
 }
 
+fn embedded_art(tags: sound.Tags) -> Vec<u8> needs { Web } {
+    if tags.cover is .Some(pic) {
+        let pixels: Vec<u8> = Vec.filled(192 * 192 * 4,0)
+        if Web.thumbnail(pic.bytes,mut pixels) == 1 { return pixels }
+    }
+    []
+}
+
 fn track_details(load: PlayerLoad) -> TrackDetails needs { std.sys.Fs, Web } {
     let out = TrackDetails { ticket: load.ticket }
     let tags = sound.read_tags(load.path) ?? sound.Tags {}
-    if tags.cover is .Some(pic) {
-        let pixels: Vec<u8> = Vec.filled(192 * 192 * 4,0)
-        if Web.thumbnail(pic.bytes,mut pixels) == 1 { out.pixels = pixels }
-    }
+    out.pixels = embedded_art(tags)
     out.lyrics = tags.lyrics
     out.lines = tags.lines
     if out.lines.is_empty() {

@@ -1,6 +1,7 @@
 # Builds out\Nava: the program and the licences of what is built in. Run it from anywhere:
 #   powershell -ExecutionPolicy Bypass -File app\nava\build.ps1
 # It needs Blood 0.0.23 and LLVM's clang and lld-link, on the PATH or in %LOCALAPPDATA%\Programs, and the C++ build tools of Visual Studio.
+param([switch]$Preview)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\..\.."
 $llvm = "$env:LOCALAPPDATA\Programs\llvm-19"
@@ -10,7 +11,8 @@ $env:BLOOD_CACHE_DIR = "$env:LOCALAPPDATA\Temp\nava-build-cache"
 blood pkg fetch
 if ($LASTEXITCODE) { exit 1 }
 
-$new = 'out\.Nava'; $app = 'out\Nava'
+$app = if ($Preview) { 'out\Nava-Preview' } else { 'out\Nava' }
+$new = if ($Preview) { 'out\.Nava-Preview' } else { 'out\.Nava' }
 if (Test-Path $new) { Remove-Item -Recurse -Force $new }
 New-Item -ItemType Directory -Force $new | Out-Null
 blood build --release nava.main -o "$new\Nava.exe"
@@ -55,6 +57,19 @@ foreach ($f in @('NOTICE', 'LICENSE', 'licenses\Blood-LICENSE.txt', 'licenses\Bl
 }
 [IO.File]::WriteAllText("$PWD\$new\NOTICES.txt", $all.TrimStart(), $utf8)
 
-if (Test-Path $app) { Remove-Item -Recurse -Force $app }
-Move-Item $new $app
+# Never recursively delete an active build or a user's portable library.
+$backup = "$app-old-$([guid]::NewGuid())"
+if (Test-Path $app) {
+    if ((Test-Path "$app\Data") -or (Test-Path "$app\portable.flag")) { throw "Portable data in $app. Build with -Preview or move the portable folder first." }
+    if (Test-Path "$app\Nava.exe") {
+        try { [IO.File]::Open((Resolve-Path "$app\Nava.exe").Path,'Open','Read','None').Dispose() }
+        catch { throw "Nava is in use. Close it or build with -Preview. Previous files were kept." }
+    }
+    Move-Item $app $backup
+}
+try { Move-Item $new $app } catch {
+    if (Test-Path $backup) { Move-Item $backup $app }
+    throw
+}
+if (Test-Path $backup) { Remove-Item -Recurse -Force $backup }
 "$app  {0:N1} MB" -f ((Get-ChildItem -Recurse $app | Measure-Object Length -Sum).Sum / 1MB)

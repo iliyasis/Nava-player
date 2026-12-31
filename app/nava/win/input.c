@@ -1,11 +1,50 @@
 // Only the window thread touches this queue. Never scan a folder in a window callback.
+#define COBJMACROS
 #include <windows.h>
+#include <shobjidl.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include <stdint.h>
 #include <stdlib.h>
 
 void *ui_win_hwnd_for_host(uint64_t host);
+
+// The picker returns a path only. The user still reviews and approves imports in Nava.
+int32_t nv_pick(uint64_t host, int32_t mode, uint8_t *out, size_t capacity) {
+    HWND owner = ui_win_hwnd_for_host(host);
+    if (!owner || !capacity) return -1;
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
+    IFileOpenDialog *dlg = NULL;
+    IShellItem *item = NULL;
+    PWSTR path = NULL;
+    int result = -1;
+    FILEOPENDIALOGOPTIONS options;
+    const COMDLG_FILTERSPEC types[] = {
+        { L"Audio", L"*.mp3;*.wav;*.flac;*.m4a;*.aac;*.ogg;*.opus;*.aif;*.aiff;*.wma" },
+        { L"*.*", L"*.*" }
+    };
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                 &IID_IFileOpenDialog, (void **)&dlg))) goto done;
+    if (FAILED(IFileOpenDialog_GetOptions(dlg,&options))) goto done;
+    options |= FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT | FOS_PATHMUSTEXIST;
+    if (mode == 1) {
+        options |= FOS_FILEMUSTEXIST;
+        IFileOpenDialog_SetFileTypes(dlg,2,types);
+    } else options |= FOS_PICKFOLDERS;
+    if (FAILED(IFileOpenDialog_SetOptions(dlg,options))) goto done;
+    HRESULT status = IFileOpenDialog_Show(dlg,owner);
+    if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) result = 0;
+    if (FAILED(status) || FAILED(IFileOpenDialog_GetResult(dlg,&item))) goto done;
+    if (FAILED(IShellItem_GetDisplayName(item,SIGDN_FILESYSPATH,&path))) goto done;
+    result = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, (char *)out, (int)capacity, NULL, NULL) - 1;
+done:
+    CoTaskMemFree(path);
+    if (item) IShellItem_Release(item);
+    if (dlg) IFileOpenDialog_Release(dlg);
+    if (SUCCEEDED(init)) CoUninitialize();
+    return result;
+}
 typedef struct event {
     struct event *next;
     HDROP drop;

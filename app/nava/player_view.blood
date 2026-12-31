@@ -11,10 +11,30 @@ fn preset_label(s: State, preset: sound.Preset) -> str {
 
 fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
     let p = s.player
-    v.row("tabs",ui.Box { w: .Fill, gap: 6.0 }) { v =>
-        for (panel,label) in [(Panel.Queue,Key.Queue),(.Equalizer,.Equalizer),(.Lyrics,.Lyrics),(.Visual,.Visual),(.Metadata,.Metadata)] {
-            inbox_tone_button(mut v,s.lang.text(label),t(s,label),true,RAISED,if panel == p.panel { GOLD } else { TEXT },.Panel(panel))
+    v.row("tabs",ui.Box { w: .Fill,gap: 4.0,pad: ui.Insets.all(5.0),style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 16.0 }) }) { v =>
+        for (panel,label,icon) in [(Panel.Queue,Key.Queue,"\u{E8FD}"),(.Equalizer,.Equalizer,"\u{E9E9}"),(.Lyrics,.Lyrics,"\u{E8BD}"),(.Visual,.Visual,"\u{E9D9}"),(.Metadata,.Metadata,"\u{E70F}")] {
+            let selected = panel == p.panel
+            let name = s.lang.text(label)
+            let progress = glide(mut v,s,"tab-$name",if selected { 1.0 } else { 0.0 })
+            v.row(name,ui.Box { w: .Fill,h: fixed(42.0),align: .Center,justify: .Center,gap: 8.0,
+                style: v.style(ui.Style { bg: .Some(ink(0x574888,progress*0.76)),hover_bg: .Some(ink(HOVER)),radius: 12.0 }) }) { v =>
+                v.on_click(.Panel(panel))
+                glyph(mut v,"icon",icon,15.0+progress*2.0,if selected { GOLD } else { DIM })
+                v.text("title",t(s,label),v.style(tsf(14.0,if selected { TEXT } else { DIM },FACE_MEDIUM)))
+            }
         }
+    }
+    if !p.has && p.panel != .Equalizer && s.editor.base.id == 0 {
+        v.col("empty",ui.Box { w: .Fill,align: .Center,gap: 14.0,pad: ui.Insets.all(28.0) }) { v =>
+            record_art(mut v,s,114.0)
+            v.text("heading",t(s,.PlayerNothing),v.style(tsf(21.0,TEXT,FACE_BOLD)))
+            v.text("hint",t(s,.QueueHelp),v.style(ts(15.0,DIM)))
+            v.row("start",ui.Box { w: .Hug,gap: 10.0 }) { v =>
+                inbox_tone_button(mut v,"library",t(s,.Explore),true,GOLD,BG,.Go(.Library))
+                inbox_tone_button(mut v,"add",t(s,.PageInbox),true,RAISED,TEXT,.Go(.Inbox))
+            }
+        }
+        return
     }
     match p.panel {
         .Metadata => {
@@ -48,9 +68,9 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
         }
         .Queue => {
             v.row("modes",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
-                inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,RAISED,if p.shuffle { GOLD } else { TEXT },.Shuffle)
+                inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,if p.shuffle { GOLD } else { RAISED },if p.shuffle { BG } else { TEXT },.Shuffle)
                 let key: Key = match p.repeat { .One => .RepeatOne, .All => .RepeatAll, .Off => .RepeatOff }
-                inbox_tone_button(mut v,"repeat",t(s,key),true,RAISED,if p.repeat is .Off { TEXT } else { GOLD },.Repeat)
+                inbox_tone_button(mut v,"repeat",t(s,key),true,if p.repeat is .Off { RAISED } else { GOLD },if p.repeat is .Off { TEXT } else { BG },.Repeat)
                 v.text("count",vt(s,track_count_text(s.lang,p.queue.len())),v.style(ts(12.0,DIM)))
             }
             let end = std.num.min(p.offset + 20,p.queue.len())
@@ -58,12 +78,16 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
             for i in p.offset..end {
                 let tr = p.queue[i]
                 v.row("entry$i",ui.Box { w: .Fill, gap: 6.0, align: .Center }) { v =>
+                    if i == p.index && !p.art.is_none() { v.image("cover",ui.Size { w: 50.0,h: 50.0 },p.art) }
+                    else { tile(mut v,tr.id,p.playing && i == p.index,50.0) }
                     v.col("track",ui.Box { w: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 9.0 }) }) { v =>
                         v.on_click(.PlayAt(i))
                         v.text_box("title",lib_label(s,tr.title),.Fill,.Hug,v.style(tsf(14.0,if i == p.index { GOLD } else { TEXT },FACE_MEDIUM)))
                         v.text_box("artist",lib_label(s,tr.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
                     }
-                    if i != p.index {
+                    if i == p.index {
+                        control(mut v,s,"current",if p.playing { .PlayerPause } else { .PlayerPlay },if p.playing { "\u{E769}" } else { "\u{E768}" },true,true,.TogglePlay)
+                    } else {
                         inbox_tone_button(mut v,"up",t(s,.ListUp),i > 0,RAISED,TEXT,.QueueEdit(i,false))
                         inbox_tone_button(mut v,"remove",t(s,.ListRemove),true,RAISED,RED,.QueueEdit(i,true))
                     }
@@ -72,29 +96,42 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
             if end < p.queue.len() { lib_button(mut v,"more",t(s,.LibNext),.QueuePage(end)) }
         }
         .Equalizer => {
-            for row in 0u64..3 {
+            for row in 0u64..2 {
                 v.row("presets$row",ui.Box { w: .Fill, gap: 6.0 }) { v =>
-                    for k in 0u64..4 {
-                        let preset = sound.PRESETS[row*4+k]
-                        inbox_tone_button(mut v,preset.name(),preset_label(s,preset),true,RAISED,if p.preset == preset.name() { GOLD } else { TEXT },.Preset(preset))
+                    for k in 0u64..6 {
+                        let preset = sound.PRESETS[row*6+k]
+                        let active = p.preset == preset.name()
+                        v.col(preset.name(),ui.Box { w: .Fill,h: fixed(36.0),align: .Center,justify: .Center,style: v.style(ui.Style {
+                            radius: 11.0,bg: .Some(ink(if active { GOLD } else { RAISED })),hover_bg: .Some(ink(if active { GOLD } else { HOVER }))
+                        }) }) { v =>
+                            v.on_click(.Preset(preset))
+                            v.text("label",preset_label(s,preset),v.style(tsf(14.0,if active { BG } else { TEXT },FACE_MEDIUM)))
+                        }
                     }
                 }
             }
+            let height = std.f32.clamp(v.height()-450.0,122.0,218.0)
+            v.row("mixer",ui.Box { w: .Fill,pad: ui.Insets.xy(12.0,16.0),gap: 2.0,style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 18.0 }) }) { v =>
             for i in 0u64..11 {
                 let db = if i == 10 { p.curve.preamp } else { p.curve.bands[i] }
-                let label = if i == 10 { t(s,.Preamp) } else { "${sound.BAND_NAMES[i]} Hz" }
-                v.row("band$i",ui.Box { w: .Fill, gap: 9.0, align: .Center }) { v =>
-                    v.text_box("label",label,.Fixed { pt: 84.0 },.Hug,v.style(ts(13.0,TEXT)))
-                    inbox_tone_button(mut v,"less","−",db > -12.0,RAISED,TEXT,.Band(i,-1.0))
-                    let track = std.f32.max(0.0,inner - 300.0)
-                    let width = track * ((db + 12.0) / 24.0).to_f32()
-                    v.row("level",ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 8.0 },style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 4.0 }) }) { v =>
-                        if width > 0.0 { v.rect("fill",ui.Box { w: .Fixed { pt: width }, h: .Fill,style: v.style(ui.Style { bg: .Some(ink(TEAL)),radius: 4.0 }) }) }
+                let label = if i == 10 { t(s,.Preamp) } else { sound.BAND_NAMES[i] }
+                let accent = if i == 10 { TEAL } else { GOLD }
+                let level = glide(mut v,s,"gain$i",((db+12.0)/24.0).to_f32())
+                v.col("band$i",ui.Box { w: .Fill,gap: 9.0,align: .Center }) { v =>
+                    v.text("value","${db.to_i64()}",v.style(tsf(14.0,accent,FACE_MEDIUM)))
+                    v.col("drag",ui.Box { w: .Fill,h: fixed(height),align: .Center,style: v.style(ui.Style { hover_bg: .Some(ink(RAISED)),radius: 10.0 }) }) { v =>
+                        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Gain(i,((1.0-ev.ratio_y())*24.0).round().to_f64()-12.0)) } }
+                        v.on_key(.Up,ui.Mods {},.Band(i,1.0))
+                        v.on_key(.Down,ui.Mods {},.Band(i,-1.0))
+                        v.rect("above",ui.Box { w: fixed(5.0),h: fixed((height-15.0)*(1.0-level)),style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 3.0 }) })
+                        v.rect("thumb",ui.Box { w: fixed(21.0),h: fixed(15.0),style: v.style(ui.Style { bg: .Some(ink(TEXT)),radius: 6.0 }) })
+                        v.rect("below",ui.Box { w: fixed(5.0),h: fixed((height-15.0)*level),style: v.style(ui.Style { bg: .Some(ink(accent)),radius: 3.0 }) })
                     }
-                    inbox_tone_button(mut v,"more","+",db < 12.0,RAISED,TEXT,.Band(i,1.0))
-                    v.text("value","$db dB",v.style(ts(12.0,DIM)))
+                    v.text("label",label,v.style(ts(12.0,TEXT)))
                 }
             }
+            }
+            para(mut v,s,"eq-help",s.lang.text(.EqHelp),14.0,DIM,FACE,inner)
         }
         .Lyrics => {
             if !p.art.is_none() { v.image("cover",ui.Size { w: 152.0,h: 152.0 },p.art) }
