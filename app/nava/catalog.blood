@@ -317,6 +317,10 @@ pub fn Catalog.tracks(mut c: Catalog, facet: Facet, group: str, detail: str, off
 priv fn track_page(mut c: Catalog, where_clause: str, params: [bsqlite.OwnedVal], offset: u64, limit: u64) -> TrackSlice needs { std.sys.Fs } fails { bsqlite.Error } {
     let total = found_count(c.db.query_params("SELECT count(*) FROM tracks ${where_clause}", params)?)
     let sql = "SELECT id, path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms FROM tracks ${where_clause} ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, album COLLATE NOCASE, id LIMIT ${limit} OFFSET ${offset}"
+    TrackSlice { total, rows: c.track_rows(sql, params)? }
+}
+
+fn Catalog.track_rows(mut c: Catalog, sql: str, params: [bsqlite.OwnedVal]) -> Vec<TrackRow> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = c.db.query_params(sql, params)?
     let out: Vec<TrackRow> = []
     for row in rows.rows {
@@ -335,7 +339,7 @@ priv fn track_page(mut c: Catalog, where_clause: str, params: [bsqlite.OwnedVal]
         let duration_ms = if row.vals[12].as_i64() is .Some(n) { if n > 0 { n.to_u64() } else { 0u64 } } else { 0u64 }
         out.push(TrackRow { id, path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms })
     }
-    TrackSlice { total, rows: out }
+    out
 }
 
 /// One page of full-text matches, ordered by title and artist, plus the whole match count.

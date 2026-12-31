@@ -4,6 +4,8 @@ namespace nava
 
 /// Messages that come from the window itself.
 pub enum Msg {
+    PlayPick(u64)
+    ClearHistory
     ListName(str)
     ListRule(str)
     ListEdit(ListEdit)
@@ -53,6 +55,12 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
+        .PlayPick(id) => s.play_pick(id)
+        .ClearHistory => {
+            s.picks.finished = []
+            s.picks.clear = true
+            s.picks.refresh()
+        }
         .ListName(text) => { s.lists.name = text }
         .ListRule(text) => { s.lists.rule = text }
         .ListEdit(edit) => s.edit_list(edit)
