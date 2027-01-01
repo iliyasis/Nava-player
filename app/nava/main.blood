@@ -7,7 +7,7 @@ namespace nava
 
 /// The library thread: it alone owns the catalog. It runs the catalog gate, reports what it
 /// found, opens the real catalog, and answers page requests until the window closes.
-fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs, Web } {
+fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>) needs { std.sys.Fs, LocalMedia } {
     let p = probe(dir.clone())
     let _ = news.try_send(.Catalog {
         ok: p.ok,
@@ -38,15 +38,17 @@ fn library_thread(dir: str, inbox: std.sync.Channel<ToLibrary>, news: std.sync.C
 
 /// Answers page and review requests from an open catalog. Never fails the thread: a bad query
 /// or file operation becomes an error on the answer instead.
-fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, default_dest: str) needs { std.sys.Fs, Web } {
+fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, default_dest: str) needs { std.sys.Fs, LocalMedia } {
     loop {
         let m = (try inbox.recv()).ok() ?? return
         match move m {
+            .ScanEnd(errors,cancelled) => { let _ = news.try_send(.ScanEnd(errors,cancelled)) }
             .Quit => return
             .Lists(q) => { let _ = news.try_send(.Lists(cat.lists(q))) }
             .Details(load) => { let _ = news.try_send(.Details(track_details(load))) }
             .Revise(before,after) => { let _ = news.try_send(.Revised(cat.revise(before,after) ?? false)) }
             .FileTags(row,restore) => { let _ = news.try_send(.FileResult(cat.file_tags(row,restore) ?? false)) }
+            .Index(x) => { let _ = news.try_send(.Indexed(cat.index_local(x) ?? 2u8)) }
             .Recommend(q) => { let _ = news.try_send(.Picks(cat.recommend(q))) }
             .Browse(req) => {
                 let page = cat.browse(req)
@@ -98,11 +100,13 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
     loop {
         let m = (try inbox.recv()).ok() ?? return
         match move m {
+            .ScanEnd(errors,cancelled) => { let _ = news.try_send(.ScanEnd(errors,cancelled)) }
             .Quit => return
             .Lists(q) => { let _ = news.try_send(.Lists(ListReply { req: q.req, failed: true })) }
             .Details(_) => {}
             .Revise(_,_) => { let _ = news.try_send(.Revised(false)) }
             .FileTags(_,_) => { let _ = news.try_send(.FileResult(false)) }
+            .Index(_) => { let _ = news.try_send(.Indexed(2)) }
             .Recommend(q) => { let _ = news.try_send(.Picks(PickReply { req: q.req, failed: true })) }
             .Browse(req) => {
                 let page = BrowsePage {
@@ -197,21 +201,16 @@ fn install_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, 
 }
 
 /// Runs the whole application. `home` is the folder Nava keeps its files in.
-pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, Web, std.sys.Net, std.sys.Poll, std.sys.Random, visuals.d3d.Gpu } {
+pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, NativeLocale, sound.Mac, std.sys.Clock, LocalMedia, visuals.d3d.Gpu } {
     let dir = data_dir(home)
     std.sys.Fs.make_dir_all(dir.clone()) ?? {}
     let lang = initial_lang(dir.clone())
-    let config = clients()
-    let spotify = !config.spotify.is_empty() || !config.client.is_empty()
-    let cloud = !config.cloud.is_empty()
-    let fingerprint = !config.exe.is_empty() && !config.key.is_empty()
-
     let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move orders)
     let player_orders: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move player_orders)
-    let web: std.sync.Channel<ToWeb> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move web)
+    let jobs: std.sync.Channel<Option<Vec<str>>> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move jobs)
     let stop: std.sync.Channel<bool> = std.sync.Channel.unbounded()
     let frames: std.sync.Channel<VisualOrder> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move frames)
@@ -223,29 +222,20 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
     scope {
         let t = fork { library_thread(dir.clone(), orders, news) }
         let pd = fork { player_thread(player_orders, news, false) }
+        let worker = fork { discover(jobs,orders,stop) }
         let viz = fork { visualize(frames,news) }
         let slot = ui.ExternalSlot { raw: 1 }
-        let net = fork { provide { std.sys.SystemProcess, Web } {
-            web_thread(Clients { spotify: config.spotify.clone(), cloud: config.cloud.clone(), key: config.key.clone(),
-                exe: config.exe.clone(), client: config.client.clone() },std.path.join(dir,"Downloads"),web,news,stop)
-        } }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         install_fonts(mut r)
 
         let s = State { lang: lang }
         let saved = load_saved(dir)
-        s.online.enabled = saved.online
         s.restore_audio(saved)
-        let last_enabled = s.online.enabled
-        s.online.spotify = spotify
-        s.online.cloud = cloud
-        s.online.fingerprint = fingerprint
         let last_lang = lang
         let sent_req: u64 = 0
         let sent_lists: u64 = 0
         let sent_picks: u64 = 0
-        let sent_web = 0u64
         let sent_inbox: u64 = 0
         let sent_stage: u64 = 0
         let sent_edit: u64 = 0
@@ -256,7 +246,6 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         let sent_resume: u64 = 0
         let sent_seek: u64 = 0
         let sent_volume: u64 = 0
-        let sent_curve = 0u64
         let sent_ticket = 0u64
         let sent_revision = 0u64
         let sent_file = 0u64
@@ -276,7 +265,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                         capacity: 1024,
                     })
                     let interval = if _s.page is .Player && _s.player.panel is .Visual && _s.player.playing { 20u64 }
-                        else if _s.player.playing || _s.online.busy || _s.inbox.staging { 40u64 } else { 100u64 }
+                        else if _s.player.playing || _s.inbox.staging { 40u64 } else { 100u64 }
                     sh.every("beat", std.time.millis(interval.to_i64()), .Beat)
                 },
                 { _id, s, mut v => draw(mut v, s) },
@@ -310,15 +299,21 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 else if event == -1 || (event == -4 && !s.player.playing) || (event == -5 && s.player.playing) { s.toggle_play() }
                 r.invalidate(ui.app.MAIN)
             }
-            if !s.inbox.staging && !s.drops.is_empty() {
+            if !s.scan.busy && !s.inbox.staging && !s.drops.is_empty() {
                 s.stage_drop()
                 r.invalidate(ui.app.MAIN)
             }
             // A pure state change that bumps `browse.req` becomes one order to the library
             // thread. Old answers stay harmless: `hear` drops any page but the newest.
-            if s.online.seq != sent_web {
-                let _ = web.try_send(.Run(copy_job(s.online.active)))
-                sent_web = s.online.seq
+            if s.scan.start {
+                let stale: Vec<bool> = []
+                let _ = stop.drain(mut stale)
+                s.scan.start = false
+                let _ = jobs.try_send(.Some(std.mem.replace(mut s.scan.paths,[])))
+            }
+            if s.scan.cancel {
+                s.scan.cancel = false
+                let _ = stop.try_send(true)
             }
             if s.lists.req != sent_lists {
                 let _ = orders.try_send(.Lists(s.lists.request()))
@@ -407,11 +402,6 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 let _ = player_orders.try_send(.Visual(show))
                 s.player.levels = []
             }
-            if s.player.curve_seq != sent_curve {
-                let c = s.player.curve
-                let _ = player_orders.try_send(.Curve(sound.Curve { preamp: c.preamp, bands: c.bands }))
-                sent_curve = s.player.curve_seq
-            }
             if s.player.load_seq != sent_load {
                 let load = s.player.load_target
                 let _ = player_orders.try_send(.Load(PlayerLoad {
@@ -477,13 +467,6 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                     let pixels = std.mem.replace(mut s.player.details.pixels, [])
                     let _ = r.with_window(ui.app.MAIN) { mut w => s.player.art = w.upload_image(pixels,192,192) }
                 }
-                if !s.online.pixels.is_empty() {
-                    let pixels = std.mem.replace(mut s.online.pixels, [])
-                    let _ = r.with_window(ui.app.MAIN) { mut w =>
-                        if !s.online.image.is_none() { w.release_image(s.online.image) }
-                        s.online.image = w.upload_image(pixels,192,192)
-                    }
-                }
                 r.invalidate(ui.app.MAIN)
             }
             if s.picks.req != sent_picks {
@@ -493,21 +476,20 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
             // A language click changes the model at once; the folder remembers it beside the
             // window loop so `on` stays pure.
-            if s.lang != last_lang || s.online.enabled != last_enabled {
+            if s.lang != last_lang {
                 save_saved(dir, s.preferences())
                 last_lang = s.lang
-                last_enabled = s.online.enabled
             }
         }
 
         save_saved(dir, s.preferences())
+        let _ = jobs.try_send(.None)
+        let _ = stop.try_send(true)
+        let _ = worker.join()
         let _ = orders.try_send(.Quit)
         let _ = player_orders.try_send(.Quit)
         let _ = frames.try_send(.Quit)
         let _ = viz.join()
-        let _ = stop.try_send(true)
-        let _ = web.try_send(.Quit)
-        let _ = net.join()
         let _ = t.join()
         let _ = pd.join()
         let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -515,9 +497,6 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
         }
         if !s.player.art.is_none() {
             let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.player.art) }
-        }
-        if !s.online.image.is_none() {
-            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.online.image) }
         }
         r.quit_requested()
     }
@@ -727,7 +706,7 @@ fn play_cli(path: str, silent: bool) -> u8 needs { sound.Mac, std.sys.Clock, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac, Web, visuals.d3d.Gpu } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, NativeLocale, sound.Mac, LocalMedia, visuals.d3d.Gpu } {
         let args = std.os.args()
         if !args.is_empty() {
             if args[0] == "--probe" {
@@ -810,7 +789,7 @@ pub fn main() -> u8 {
 }
 
 test "the library thread answers browse requests from the real catalog" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Web } {
+    provide { std.sys.Host, std.tasks.PoolTasks, LocalMedia } {
         let base = std.sys.Env.var("TEMP") ?? "."
         let dir = "$base/nava-thread-browse-test"
         let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
@@ -861,7 +840,7 @@ test "the library thread answers browse requests from the real catalog" {
 }
 
 test "the library thread stages, reviews and files imports over channels" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Web } {
+    provide { std.sys.Host, std.tasks.PoolTasks, LocalMedia } {
         let base = std.sys.Env.var("TEMP") ?? "."
         let dir = "$base/nava-thread-import-home"
         let src = "$base/nava-thread-import-src"
@@ -928,7 +907,7 @@ test "the library thread stages, reviews and files imports over channels" {
 }
 
 test "the library thread reports a working SQLite and FTS5 gate" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, Web } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, LocalMedia } {
         let home = "/nava-test"
         let orders: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move orders)

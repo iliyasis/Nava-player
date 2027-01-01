@@ -118,3 +118,25 @@ int32_t nv_input(uint64_t host, uint8_t *out, size_t size) {
     }
     return 0;
 }
+
+int nv_fixed_drive(uint64_t i) {
+    WCHAR root[] = L"A:\\";
+    if (i >= 26 || !(GetLogicalDrives() & (1u << i))) return 0;
+    root[0] += (WCHAR)i;
+    return GetDriveTypeW(root) == DRIVE_FIXED;
+}
+
+// Avoid junction loops and fetching cloud placeholders while walking local disks.
+int nv_resident(const uint8_t *path, size_t n) {
+    if (!n || n > 131072) return 0;
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)n, NULL, 0);
+    if (!len || len >= 32767) return 0;
+    WCHAR *wide = calloc((size_t)len + 1, sizeof(WCHAR));
+    if (!wide) return 0;
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)n, wide, len);
+    DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+        !(attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+                   FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
+}

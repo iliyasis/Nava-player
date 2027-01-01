@@ -273,7 +273,6 @@ pub struct PlayerLoad {
 /// Orders from the window to the player thread. The player owns only the open file and the
 /// speaker; the queue, selection and UI state stay on the window's thread.
 pub enum ToPlayer {
-    Curve(sound.Curve)
     Prime(PlayerLoad)
     Visual(bool)
     /// Stop what is playing and open `path`, then play from `start_ms`.
@@ -292,6 +291,8 @@ pub enum ToPlayer {
 
 /// Orders from the window to the library thread.
 pub enum ToLibrary {
+    Index(Extracted)
+    ScanEnd(u64,bool)
     Revise(TrackRow,TrackRow)
     FileTags(TrackRow,bool)
     Details(PlayerLoad)
@@ -315,6 +316,8 @@ pub enum ToLibrary {
 
 /// News from the library thread to the window. The window applies it to its own state.
 pub enum News {
+    Indexed(u8)
+    ScanEnd(u64,bool)
     AlbumArt { req: u64, index: u64, pixels: Vec<u8> }
     Revised(bool)
     FileResult(bool)
@@ -323,8 +326,6 @@ pub enum News {
     Spectrum { ticket: u64, levels: Vec<f32> }
     Picture { ticket: u64, pixels: Vec<u8> }
     Samples { ticket: u64, wave: Vec<f32> }
-    Online(WebResult)
-    Transfer { received: u64, total: u64 }
     Picks(PickReply)
     Lists(ListReply)
     Catalog { ok: bool, fts: bool, tracks: u64, sqlite: str, detail: str }

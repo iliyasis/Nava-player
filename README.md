@@ -2,7 +2,7 @@
 
 An offline-first music player for Windows, written in [Blood](https://blood-lang.org). Nava is the rewrite of Bloodify on the same architecture and is being built up branch by branch.
 
-**Status: optional online tools.** Nava starts offline. Enable online tools in Settings or Downloads to search MusicBrainz, Spotify, SoundCloud and Wikimedia Commons. Spotify and SoundCloud offer browser search without credentials. The Inbox can look up metadata by title or fingerprint. Downloads are restricted to supported Commons audio explicitly marked CC0 and require a click. See [setup and privacy](app/nava/README.md#optional-online-tools).
+**Status: offline UI preview.** Add a folder in place or scan fixed drives from Add music. Build manual and smart playlists, then browse recent additions and listening history on Home.
 
 Home suggests up to eight library tracks based on the current selection and recent plays. Each suggestion explains its match. Clicking one starts a single-track queue. Listening history stays in the local catalog and can be cleared from Home.
 
@@ -12,7 +12,7 @@ In Playlists, enter a unique name and click Create. Leave the search field blank
 
 The library thread owns the catalog (SQLite with FTS5 through pure-Blood `bsqlite`), answers browse, search and inbox requests over channels, reads real tags through `sound` plus conservative filename/folder hints, scores candidate confidence, and shows a review queue. The Inbox page stages a folder or single audio file, lets a reviewer edit metadata, reject a candidate (source untouched), or approve it as a Copy or Move into a collision-safe `Artist/Album/NN - Title.ext` layout. Approval re-hashes the source and refuses changed, missing, untitled or duplicate files; content hashes also drive duplicate warnings and idempotent staging. The Library page lists Tracks, Albums, Artists, Album artists, Genres, Years, Labels, Composers, Formats and Folders, opens any group to its tracks, pages results, keeps an Unknown group for empty fields, and has a local full-text search bar with prefix terms and field filters (`title:`, `artist:`, `album_artist:`, `album:`, `genre:`, `label:`, `composer:`) in both English and Persian.
 
-The Player page includes queue editing, shuffle and repeat, a ten-band equalizer, lyrics and a Direct3D visualizer with a CPU fallback. Drop files or folders onto the Windows window to stage them for Inbox review. **Player → Details** edits catalog metadata and optionally writes tags to supported FLAC files with restore history. See [Nava’s guide](app/nava/README.md) for file limits and Windows installer and portable builds. The earlier Bloodify app remains under `app/bloodify` for reference.
+The Player page includes queue editing, shuffle and repeat, lyrics and a Direct3D visualizer with a CPU fallback. Drop files or folders into Nava to add them in place. **Edit** beside a library track edits catalog metadata and optionally writes tags to supported FLAC files with restore history. See [Nava’s guide](app/nava/README.md) for file limits and Windows installer and portable builds. The earlier Bloodify app remains under `app/bloodify` for reference.
 
 ## Build (Windows)
 

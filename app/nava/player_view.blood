@@ -1,18 +1,9 @@
 namespace nava
 
-fn preset_label(s: State, preset: sound.Preset) -> str {
-    if !s.lang.rtl() { return preset.name() }
-    vt(s,match preset {
-        .Flat => "تخت", .Bass => "بم", .LessBass => "بم کمتر", .Vocal => "آواز",
-        .Treble => "زیر", .Loud => "بلند", .Rock => "راک", .Electronic => "الکترونیک",
-        .Acoustic => "آکوستیک", .Classical => "کلاسیک", .Podcast => "پادکست", .Night => "شب"
-    })
-}
-
 fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
     let p = s.player
     v.row("tabs",ui.Box { w: .Fill,gap: 4.0,pad: ui.Insets.all(5.0),style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 16.0 }) }) { v =>
-        for (panel,label,icon) in [(Panel.Queue,Key.Queue,"\u{E8FD}"),(.Equalizer,.Equalizer,"\u{E9E9}"),(.Lyrics,.Lyrics,"\u{E8BD}"),(.Visual,.Visual,"\u{E9D9}"),(.Metadata,.Metadata,"\u{E70F}")] {
+        for (panel,label,icon) in [(Panel.Queue,Key.Queue,"\u{E8FD}"),(.Lyrics,.Lyrics,"\u{E8BD}"),(.Visual,.Visual,"\u{E9D9}")] {
             let selected = panel == p.panel
             let name = s.lang.text(label)
             let progress = glide(mut v,s,"tab-$name",if selected { 1.0 } else { 0.0 })
@@ -24,7 +15,7 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
             }
         }
     }
-    if !p.has && p.panel != .Equalizer && s.editor.base.id == 0 {
+    if !p.has {
         v.col("empty",ui.Box { w: .Fill,align: .Center,gap: 14.0,pad: ui.Insets.all(28.0) }) { v =>
             record_art(mut v,s,114.0)
             v.text("heading",t(s,.PlayerNothing),v.style(tsf(21.0,TEXT,FACE_BOLD)))
@@ -36,36 +27,8 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
         }
         return
     }
+    lib_button(mut v,"edit",word(s,"Edit track","ویرایش آهنگ"),.EditCurrent)
     match p.panel {
-        .Metadata => {
-            let e = s.editor
-            para(mut v,s,"note",s.lang.text(.CatalogOnly),14.0,DIM,FACE,inner)
-            inbox_tone_button(mut v,"reset",t(s,.EditCurrent),p.has && !e.busy,RAISED,TEAL,.EditCurrent)
-            if e.base.id != 0 {
-                v.text_box("path",e.base.path,.Fill,.Hug,v.style(ts(12.0,DIM)))
-                inbox_text_field(mut v,s,"title",.InboxFieldTitle,.Meta(.Title),e.draft.title)
-                inbox_text_field(mut v,s,"artist",.InboxFieldArtist,.Meta(.Artist),e.draft.artist)
-                inbox_text_field(mut v,s,"album",.InboxFieldAlbum,.Meta(.Album),e.draft.album)
-                let clean = same_metadata(e.base,e.draft)
-                v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { v =>
-                    inbox_tone_button(mut v,"save",t(s,.InboxSave),!e.busy && !clean,GOLD,BG,.SaveMeta)
-                    inbox_tone_button(mut v,"undo",t(s,if e.redo { .ListRedo } else { .ListUndo }),!e.busy && clean && e.previous.id != 0,RAISED,TEXT,.UndoMeta)
-                }
-                if std.text.lower(e.base.path).ends_with(".flac") {
-                    v.row("file",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
-                        if e.confirm is .Some(restore) {
-                            v.text("operation",t(s,if restore { .RevertFlac } else { .WriteFlac }),v.style(ts(13.0,TEXT)))
-                            inbox_tone_button(mut v,"confirm",t(s,.ConfirmFile),true,RAISED,GOLD,.FileAction(restore))
-                            inbox_tone_button(mut v,"cancel",t(s,.CancelFile),true,RAISED,TEXT,.CancelFile)
-                        } else {
-                            inbox_tone_button(mut v,"write",t(s,.WriteFlac),clean && !e.busy,RAISED,TEXT,.FileAction(false))
-                            inbox_tone_button(mut v,"restore",t(s,.RevertFlac),clean && !e.busy,RAISED,TEXT,.FileAction(true))
-                        }
-                    }
-                }
-                if e.notice is .Some(key) { para(mut v,s,"notice",s.lang.text(key),14.0,TEXT,FACE,inner) }
-            }
-        }
         .Queue => {
             v.row("modes",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
                 inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,if p.shuffle { GOLD } else { RAISED },if p.shuffle { BG } else { TEXT },.Shuffle)
@@ -94,44 +57,6 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
                 }
             }
             if end < p.queue.len() { lib_button(mut v,"more",t(s,.LibNext),.QueuePage(end)) }
-        }
-        .Equalizer => {
-            for row in 0u64..2 {
-                v.row("presets$row",ui.Box { w: .Fill, gap: 6.0 }) { v =>
-                    for k in 0u64..6 {
-                        let preset = sound.PRESETS[row*6+k]
-                        let active = p.preset == preset.name()
-                        v.col(preset.name(),ui.Box { w: .Fill,h: fixed(36.0),align: .Center,justify: .Center,style: v.style(ui.Style {
-                            radius: 11.0,bg: .Some(ink(if active { GOLD } else { RAISED })),hover_bg: .Some(ink(if active { GOLD } else { HOVER }))
-                        }) }) { v =>
-                            v.on_click(.Preset(preset))
-                            v.text("label",preset_label(s,preset),v.style(tsf(14.0,if active { BG } else { TEXT },FACE_MEDIUM)))
-                        }
-                    }
-                }
-            }
-            let height = std.f32.clamp(v.height()-450.0,122.0,218.0)
-            v.row("mixer",ui.Box { w: .Fill,pad: ui.Insets.xy(12.0,16.0),gap: 2.0,style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 18.0 }) }) { v =>
-            for i in 0u64..11 {
-                let db = if i == 10 { p.curve.preamp } else { p.curve.bands[i] }
-                let label = if i == 10 { t(s,.Preamp) } else { sound.BAND_NAMES[i] }
-                let accent = if i == 10 { TEAL } else { GOLD }
-                let level = glide(mut v,s,"gain$i",((db+12.0)/24.0).to_f32())
-                v.col("band$i",ui.Box { w: .Fill,gap: 9.0,align: .Center }) { v =>
-                    v.text("value","${db.to_i64()}",v.style(tsf(14.0,accent,FACE_MEDIUM)))
-                    v.col("drag",ui.Box { w: .Fill,h: fixed(height),align: .Center,style: v.style(ui.Style { hover_bg: .Some(ink(RAISED)),radius: 10.0 }) }) { v =>
-                        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(.Gain(i,((1.0-ev.ratio_y())*24.0).round().to_f64()-12.0)) } }
-                        v.on_key(.Up,ui.Mods {},.Band(i,1.0))
-                        v.on_key(.Down,ui.Mods {},.Band(i,-1.0))
-                        v.rect("above",ui.Box { w: fixed(5.0),h: fixed((height-15.0)*(1.0-level)),style: v.style(ui.Style { bg: .Some(ink(LINE)),radius: 3.0 }) })
-                        v.rect("thumb",ui.Box { w: fixed(21.0),h: fixed(15.0),style: v.style(ui.Style { bg: .Some(ink(TEXT)),radius: 6.0 }) })
-                        v.rect("below",ui.Box { w: fixed(5.0),h: fixed((height-15.0)*level),style: v.style(ui.Style { bg: .Some(ink(accent)),radius: 3.0 }) })
-                    }
-                    v.text("label",label,v.style(ts(12.0,TEXT)))
-                }
-            }
-            }
-            para(mut v,s,"eq-help",s.lang.text(.EqHelp),14.0,DIM,FACE,inner)
         }
         .Lyrics => {
             if !p.art.is_none() { v.image("cover",ui.Size { w: 152.0,h: 152.0 },p.art) }
@@ -171,5 +96,34 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
                 }
             }
         }
+    }
+}
+
+fn edit_form(mut v: ui.View<Msg>,s: State,inner: f32) {
+    let e = s.editor
+    para(mut v,s,"note",s.lang.text(.CatalogOnly),14.0,DIM,FACE,inner)
+    if e.base.id != 0 {
+        v.text_box("path",e.base.path,.Fill,.Hug,v.style(ts(12.0,DIM)))
+        inbox_text_field(mut v,s,"title",.InboxFieldTitle,.Meta(.Title),e.draft.title)
+        inbox_text_field(mut v,s,"artist",.InboxFieldArtist,.Meta(.Artist),e.draft.artist)
+        inbox_text_field(mut v,s,"album",.InboxFieldAlbum,.Meta(.Album),e.draft.album)
+        let clean = same_metadata(e.base,e.draft)
+        v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+            inbox_tone_button(mut v,"save",t(s,.InboxSave),!e.busy && !clean,GOLD,BG,.SaveMeta)
+            inbox_tone_button(mut v,"undo",t(s,if e.redo { .ListRedo } else { .ListUndo }),!e.busy && clean && e.previous.id != 0,RAISED,TEXT,.UndoMeta)
+        }
+        if std.text.lower(e.base.path).ends_with(".flac") {
+            v.row("file",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
+                if e.confirm is .Some(restore) {
+                    v.text("operation",t(s,if restore { .RevertFlac } else { .WriteFlac }),v.style(ts(13.0,TEXT)))
+                    inbox_tone_button(mut v,"confirm",t(s,.ConfirmFile),true,RAISED,GOLD,.FileAction(restore))
+                    inbox_tone_button(mut v,"cancel",t(s,.CancelFile),true,RAISED,TEXT,.CancelFile)
+                } else {
+                    inbox_tone_button(mut v,"write",t(s,.WriteFlac),clean && !e.busy,RAISED,TEXT,.FileAction(false))
+                    inbox_tone_button(mut v,"restore",t(s,.RevertFlac),clean && !e.busy,RAISED,TEXT,.FileAction(true))
+                }
+            }
+        }
+        if e.notice is .Some(key) { para(mut v,s,"notice",s.lang.text(key),14.0,TEXT,FACE,inner) }
     }
 }

@@ -6,9 +6,7 @@ namespace nava
 pub enum Msg {
     FocusSearch
     BrowseFacet(Facet)
-    Setup
     ConfirmDelete
-    Gain(u64,f64)
     OpenQueue
     PlayMix
     SelectPath(u8)
@@ -18,6 +16,17 @@ pub enum Msg {
     Scrub(f32)
     CancelScrub
     EditCurrent
+    EditRow(u64)
+    CloseEdit
+    ScanLocal(bool)
+    StopScan
+    Builder
+    ChooseTracks
+    ChooseRow(u64)
+    Enqueue(u64)
+    Smart(bool)
+    AddRow(u64)
+    Shelf(bool,u64)
     FileAction(bool)
     CancelFile
     MetaText(MetaField,str)
@@ -29,23 +38,8 @@ pub enum Msg {
     PlayAt(u64)
     QueueEdit(u64,bool)
     QueuePage(u64)
-    Preset(sound.Preset)
-    Band(u64,f64)
     SeekTo(u64)
     Skip(bool)
-    WebQuery(str)
-    ToggleOnline
-    SkipWeb
-    WebSearch(Site)
-    FindCurrent
-    RelatedAudio
-    FindDraft(Site)
-    UseHit(u64)
-    VisitHit(u64,bool)
-    Preview(u64)
-    GetAudio(u64)
-    RetryWeb
-    ReviewFile(u64)
     PlayPick(u64)
     ClearHistory
     ListName(str)
@@ -97,7 +91,6 @@ pub enum Msg {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
-        .Setup => { s.setup = !s.setup }
         .BrowseFacet(f) => {
             s.go(.Library)
             s.open_facet(f)
@@ -117,10 +110,6 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.player.new_order()
             s.play_at(0)
         }
-        .Gain(i,value) => if i <= 10 && value.is_finite() {
-            let old = if i == 10 { s.player.curve.preamp } else { s.player.curve.bands[i] }
-            if old != value { s.player.adjust(i,value-old) }
-        }
         .SelectPath(mode) => if !s.inbox.staging { s.picker = mode }
         .Calm => { s.calm = !s.calm }
         .Diagnostics => { s.diagnostics = !s.diagnostics }
@@ -135,9 +124,55 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Panel(panel) => {
             s.editor.confirm = .None
             s.player.panel = panel
-            if panel is .Metadata && s.editor.base.id == 0 { s.edit_current() }
         }
-        .EditCurrent => s.edit_current()
+        .ScanLocal(all) => if !s.scan.busy && (all || !s.inbox.source.trim().is_empty()) {
+            s.scan = Scan { start: true, busy: true, seen: true }
+            if !all { s.scan.paths.push(s.inbox.source.trim().clone()) }
+        }
+        .StopScan => if s.scan.busy && !s.scan.cancelled { s.scan.cancel = true; s.scan.cancelled = true }
+        .EditCurrent => if s.player.has && !s.editor.busy { s.edit_current(); s.editing = true }
+        .CloseEdit => if !s.editor.busy { s.editing = false; s.editor.confirm = .None }
+        .EditRow(i) => if !s.editor.busy && i < s.browse.rows.len() {
+            if s.browse.rows[i] is .Track(row) {
+                s.editor = Editor { seq: s.editor.seq, file_seq: s.editor.file_seq, base: copy_track(row), draft: copy_track(row) }
+                s.editing = true
+            }
+        }
+        .Builder => { s.building = !s.building; s.lists.name = ""; s.lists.rule = ""; s.smart = false; s.lists.selected = []; s.choosing = false }
+        .ChooseTracks => {
+            s.choosing = !s.choosing
+            if s.choosing { s.open_facet(.Tracks) }
+        }
+        .ChooseRow(id) => if !s.lists.busy {
+            for i in 0u64..s.lists.selected.len() {
+                if s.lists.selected[i] == id { let _ = try s.lists.selected.remove(i); return }
+            }
+            s.lists.selected.push(id)
+        }
+        .Enqueue(i) => if s.player.has && i < s.browse.rows.len() {
+            if s.browse.rows[i] is .Track(row) {
+                let last = s.player.index+1 == s.player.queue.len()
+                s.player.queue.push(copy_track(row))
+                if s.player.shuffle { s.player.original.push(copy_track(row)) }
+                if last { s.reprime() }
+            }
+        }
+        .Smart(value) => { s.smart = value; if !value { s.lists.rule = "" } }
+        .AddRow(i) => if i < s.browse.rows.len() {
+            if s.browse.rows[i] is .Track(row) { s.lists.change(.Add,.Some(copy_track(row))) }
+        }
+        .Shelf(fresh,i) => {
+            let rows: Vec<TrackRow> = []
+            if fresh { for row in s.picks.fresh { rows.push(copy_track(row)) } }
+            else { for row in s.picks.recent { rows.push(copy_track(row)) } }
+            if i < rows.len() {
+                s.player.queue = rows
+                s.player.has = true
+                s.player.index = i
+                s.player.new_order()
+                s.play_at(i)
+            }
+        }
         .FileAction(restore) => s.editor.file_action(restore)
         .CancelFile => { s.editor.confirm = .None }
         .MetaText(field,text) => if !s.editor.busy {
@@ -159,60 +194,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.player.repeat = match s.player.repeat { .Off => .All, .All => .One, .One => .Off }
             s.reprime()
         }
-        .Preset(p) => {
-            s.player.curve = p.curve()
-            s.player.preset = p.name()
-            s.player.curve_seq += 1
-        }
-        .Band(i,step) => s.player.adjust(i,step)
         .SeekTo(ms) => s.seek_ms(ms)
         .Skip(forward) => {
             let ms = s.player.position_ms
             s.seek_ms(if forward { ms + 5000 } else if ms > 5000 { ms - 5000 } else { 0 })
-        }
-        .WebQuery(text) => { s.online.query = text }
-        .ToggleOnline => if !s.online.busy {
-            s.online.enabled = !s.online.enabled
-            s.online.waiting = []
-            s.online.error = ""
-        }
-        .SkipWeb => if !s.online.busy && !s.online.error.is_empty() {
-            s.online.advance()
-        }
-        .WebSearch(site) => s.online.search(site,0,"")
-        .RelatedAudio => {
-            if s.online.enabled && !s.online.busy && s.player.current() is .Some(tr) {
-                s.online.query = tr.artist.clone()
-                s.online.search(.Commons,0,"")
-            }
-        }
-        .FindCurrent => {
-            if s.player.current() is .Some(tr) {
-                s.online.query = "${tr.artist} ${tr.title}"
-                s.go(.Downloads)
-            }
-        }
-        .FindDraft(site) => {
-            if s.inbox.selected > 0 && !s.online.busy {
-                s.online.query = "${s.inbox.draft.artist} ${s.inbox.draft.title}"
-                s.online.search(site,s.inbox.selected,s.inbox.draft.source_path)
-                s.go(.Downloads)
-            }
-        }
-        .UseHit(i) => s.apply_hit(i)
-        .VisitHit(i,cover) => s.online.visit(i,cover)
-        .Preview(i) => if !s.online.busy && i < s.online.hits.len() && !s.online.hits[i].cover.is_empty() {
-            s.online.start(Job { image: s.online.hits[i].cover.clone() })
-        }
-        .GetAudio(i) => s.online.download(i)
-        .RetryWeb => s.online.retry()
-        .ReviewFile(i) => {
-            if i < s.online.files.len() && !s.inbox.staging {
-                s.inbox.source = s.online.files[i].clone()
-                s.inbox.dest = ""
-                s.go(.Inbox)
-                s.stage_import()
-            }
         }
         .PlayPick(id) => s.play_pick(id)
         .ClearHistory => {
@@ -237,7 +222,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .BrowsePrev => s.step_browse(-1)
         .BrowseNext => s.step_browse(1)
         .SearchQuery(text) => {
-            if s.page != .Library { s.go(.Library) }
+            if s.page != .Library && !(s.page is .Playlists && s.choosing && !s.smart) { s.go(.Library) }
             s.set_search(text)
         }
         .ClearSearch => s.clear_search()
@@ -292,10 +277,6 @@ test "home shortcuts, player controls and search route to their intended views" 
     }
     on(mut s,.PlayMix,mut c)
     assert s.player.queue.len() == 3 && s.player.is_current(1) && s.player.playing
-    on(mut s,.Panel(.Equalizer),mut c)
-    on(mut s,.Gain(1,6.0),mut c)
-    on(mut s,.Gain(10,-4.0),mut c)
-    assert s.player.curve.bands[1] == 6.0 && s.player.curve.preamp == -4.0
     on(mut s,.OpenQueue,mut c)
     assert s.page is .Player && s.player.panel is .Queue
     on(mut s,.SearchQuery("هنرمند:پریسا"),mut c)

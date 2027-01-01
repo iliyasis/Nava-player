@@ -25,6 +25,8 @@ pub struct PickReply {
     pub req: u64
     pub failed: bool = false
     pub count: u64 = 0
+    pub fresh: Vec<TrackRow> = []
+    pub recent: Vec<TrackRow> = []
     pub rows: Vec<Pick> = []
 }
 
@@ -33,6 +35,8 @@ pub struct Picks {
     pub busy: bool = true
     pub failed: bool = false
     pub count: u64 = 0
+    pub fresh: Vec<TrackRow> = []
+    pub recent: Vec<TrackRow> = []
     pub rows: Vec<Pick> = []
     pub last_ticket: u64 = 0
     pub finished: Vec<u64> = []
@@ -150,6 +154,17 @@ fn Catalog.recommend(mut c: Catalog, q: PickRequest) -> PickReply needs { std.sy
         let reply = PickReply { req: q.req, count: history.ids.len() }
         if !q.visible { return reply }
         let seed: Option<Tags> = .None
+        reply.fresh = c.track_rows("SELECT id,path,title,artist,album_artist,album,genre,year,label,composer,format,folder,duration_ms FROM tracks ORDER BY id DESC LIMIT 6", [])?
+        for i in 0u64..history.ids.len() {
+            let id = history.ids[history.ids.len()-1-i]
+            let seen = false
+            for row in reply.recent { if row.id == id { seen = true } }
+            if !seen {
+                let rows = c.track_rows("SELECT id,path,title,artist,album_artist,album,genre,year,label,composer,format,folder,duration_ms FROM tracks WHERE id=?", [.Int(id.to_i64())])?
+                if !rows.is_empty() { reply.recent.push(copy_track(rows[0])) }
+            }
+            if reply.recent.len() == 6 { break }
+        }
         let recent: Vec<Tags> = []
         let start = if history.ids.len() > 5 { history.ids.len() - 5 } else { 0u64 }
         for i in start..history.ids.len() + 1 {
@@ -218,8 +233,11 @@ test "local history survives reopening, favors related tracks and can be cleared
         let again = Catalog.open("/picks")?
         defer again.close()
         let hot = again.recommend(PickRequest { req: 2 })
+        assert hot.recent.len() == 1 && hot.recent[0].title == "A"
+        assert hot.fresh.len() == 3 && hot.fresh[0].title == "C"
         assert hot.count == 20 && hot.rows[0].track.title == "B" && hot.rows[0].reason is .History
         let reset = again.recommend(PickRequest { req: 3, clear: true })
+        assert reset.recent.is_empty()
         assert reset.count == 0 && reset.rows[0].track.title == "C"
         assert again.recommend(PickRequest { req: 4 }).count == 0
     }
