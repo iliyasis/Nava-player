@@ -1,0 +1,156 @@
+namespace nava
+
+@derive(Copy)
+pub enum Dialog { None, Queue, Reset, Lists, Top, Rediscover }
+
+pub struct Flow {
+    pub dialog: Dialog = .None
+    pub track: TrackRow = TrackRow {}
+    pub saving: bool = false
+    pub appending: bool = false
+    pub renaming: bool = false
+    pub reset_busy: bool = false
+    pub reset_send: bool = false
+    pub reset_error: bool = false
+    pub advanced: bool = false
+    pub marked: Vec<u64> = []
+    pub batch_send: bool = false
+    pub batch_busy: bool = false
+    pub resolved: bool = false
+    pub added: u64 = 0
+    pub skipped: u64 = 0
+}
+
+fn State.played(mut s: State) {
+    s.picks.started.push(s.player.queue[s.player.index].id)
+    s.picks.refresh()
+}
+
+fn State.pick_list(mut s: State, move track: TrackRow) {
+    s.flow.track = move track
+    s.flow.dialog = .Lists
+    if !s.lists.ready && !s.lists.busy { s.lists.refresh() }
+}
+
+fn State.save_to(mut s: State,i: u64) {
+    if !(s.flow.dialog is .Lists) || s.lists.busy || i >= s.lists.book.items.len() { return }
+    let item = s.lists.book.items[i]
+    if !item.rule.is_empty() || item.ids.contains(s.flow.track.id) { return }
+    s.lists.index = i
+    s.lists.offset = 0
+    s.lists.change(.Add,.Some(copy_track(s.flow.track)))
+    s.flow.saving = s.lists.busy
+}
+
+fn State.can_reset(s: State) -> bool {
+    !s.flow.reset_busy && !s.flow.batch_busy && !s.scan.busy && !s.inbox.staging && !s.inbox.busy && !s.lists.busy && !s.editor.busy && s.drops.is_empty()
+}
+
+fn State.after_reset(mut s: State,ok: bool) {
+    s.flow.reset_busy = false
+    s.flow.reset_error = !ok
+    if !ok { return }
+    s.flow = Flow {}
+    s.scan = Scan {}
+    s.building = false
+    s.smart = false
+    s.choosing = false
+    s.preview_seek = .None
+    s.catalog.tracks = 0
+    s.editor = Editor { seq: s.editor.seq,file_seq: s.editor.file_seq }
+    s.player.has = false
+    s.player.playing = false
+    s.player.loading = false
+    s.player.ticket += 1
+    s.player.queue = []
+    s.player.original = []
+    s.player.index = 0
+    s.player.offset = 0
+    s.player.position_ms = 0
+    s.player.duration_ms = 0
+    s.player.error = ""
+    s.player.art = ui.ImageId.none()
+    s.player.reset_details()
+    s.inbox = InboxState { req: s.inbox.req,stage_seq: s.inbox.stage_seq,edit_seq: s.inbox.edit_seq,
+        approve_seq: s.inbox.approve_seq,reject_seq: s.inbox.reject_seq }
+    s.reload_inbox()
+    s.lists = Lists { req: s.lists.req }
+    s.lists.refresh()
+    s.browse = BrowseState { req: s.browse.req }
+    s.reload_browse()
+    s.picks = Picks { req: s.picks.req }
+    s.go(.Home)
+}
+
+test "reset requires confirmation and leaves audio and other preferences intact" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        let _ = std.sys.Fs.write("/song.wav",std.bytes.of_str("untouched"))?
+        c.add_track("Test","Artist","Record","/song.wav")?
+        let _ = c.stage_import(ImportFields { source_path: "/next.wav", title: "Next" },[1])?
+        let s = State { lang: .Fa,calm: true }
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s,.ResetLibrary,mut cmds)
+        assert !s.flow.reset_send
+        s.browse.rows = [.Track(TrackRow { id: 1,path: "/song.wav" })]
+        s.play_row(0)
+        on(mut s,.AskReset,mut cmds)
+        on(mut s,.ResetLibrary,mut cmds)
+        assert s.flow.reset_send
+        s.hear(.ResetDone(c.reset_library()))
+        assert !s.player.has && s.player.queue.is_empty() && s.lang is .Fa && s.calm
+        assert c.track_count()? == 0 && c.search("Test",10)?.is_empty()
+        assert c.inbox(InboxRequest {}).total == 0
+        assert std.sys.Fs.read_text("/song.wav")? == "untouched"
+    }
+}
+
+test "batch review resolves only selected unchanged tracks and leaves exceptions pending" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        for i in 1u64..5 {
+            let path = "/$i.wav"
+            let data = std.bytes.of_str("song$i")
+            let _ = std.sys.Fs.write(path,data)?
+            let _ = c.stage_import(ImportFields { source_path: path,title: "Track $i" },hash_bytes(data))?
+        }
+        let _ = std.sys.Fs.write("/2.wav",std.bytes.of_str("changed"))?
+        let (added,skipped) = c.resolve_batch([1,2,3])
+        assert added == 2 && skipped == 1 && c.inbox(InboxRequest {}).total == 2
+        let (more,rest) = c.resolve_batch([])
+        assert more == 1 && rest == 1 && c.track_count()? == 3
+    }
+}
+
+test "home ranks completed tracks and albums separately from recent starts" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        c.add_track("One","A","Record","a.wav")?
+        c.add_track("Two","A","Record","b.wav")?
+        c.add_track("Three","B","Another","c.wav")?
+        c.add_track("Four","C","Third","d.wav")?
+        let reply = c.recommend(PickRequest { req: 1, started: [2,3,1,3],finished: [1,2,2,3] })
+        assert !reply.failed && reply.top.len() == 3 && reply.top[0].id == 2
+        assert reply.albums.len() == 2 && reply.albums[0].album == "Record"
+        assert reply.recent.len() == 3 && reply.recent[0].id == 3
+        assert reply.unheard.len() == 1 && reply.unheard[0].id == 4
+        let reset = c.recommend(PickRequest { req: 2,clear: true })
+        assert reset.top.is_empty() && reset.recent.is_empty() && reset.albums.is_empty()
+    }
+}
+
+test "clicking the current song opens player without restarting, queue closes to same page" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    s.browse.rows = [.Track(TrackRow { id: 1 })]
+    s.play_row(0)
+    let seq = s.player.load_seq
+    on(mut s,.PlayTrack(0),mut cmds)
+    assert s.page is .Player && s.player.panel is .Visual && s.player.load_seq == seq
+    on(mut s,.OpenQueue,mut cmds)
+    on(mut s,.Dismiss,mut cmds)
+    assert s.flow.dialog is .None && s.page is .Player && s.player.load_seq == seq
+}

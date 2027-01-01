@@ -137,7 +137,7 @@ pub struct PlayerState {
     pub levels: Vec<f32> = []
     pub picture: Vec<u8> = []
     pub rendered: bool = false
-    pub panel: Panel = .Queue
+    pub panel: Panel = .Visual
     pub offset: u64 = 0
     pub queue: Vec<TrackRow> = []
     /// Index in `queue` of the current track; only meaningful while `has` is true.
@@ -165,6 +165,7 @@ pub struct PlayerState {
 
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
+    pub flow: Flow = Flow {}
     pub editing: bool = false
     pub scan: Scan = Scan {}
     pub smart: bool = false
@@ -216,7 +217,7 @@ pub fn State.go(mut s: State, p: Page) {
     s.editor.confirm = .None
     s.page = p
     if p == .Home { s.picks.refresh() }
-    if p == .Playlists && !s.lists.busy { s.lists.refresh() }
+    if p == .Playlists && !s.lists.busy { s.lists.refresh(); s.picks.refresh() }
     if p == .Library { s.reload_browse() }
     if p == .Inbox { s.reload_inbox() }
 }
@@ -604,7 +605,29 @@ pub fn State.hear(mut s: State, move n: News) {
         .Lists(reply) => {
             let saved = reply.req == s.lists.req && !reply.failed && !s.lists.name.is_empty()
             s.lists.receive(move reply)
-            if saved && s.lists.name.is_empty() { s.building = false; s.smart = false; s.choosing = false }
+            if s.flow.saving && !s.lists.busy {
+                s.flow.saving = false
+                if !s.lists.failed { s.flow.dialog = .None; s.flow.track = TrackRow {} }
+            }
+            if (saved && s.lists.name.is_empty()) || (s.flow.appending && !s.lists.failed && !s.lists.busy && s.lists.selected.is_empty() && s.lists.action is .Append) {
+                s.building = false
+                s.smart = false
+                s.choosing = false
+                s.flow.appending = false
+                s.flow.renaming = false
+            }
+        }
+        .ResetDone(ok) => s.after_reset(ok)
+        .Resolved(added,skipped) => {
+            s.flow.batch_busy = false
+            s.flow.resolved = true
+            s.flow.added = added
+            s.flow.skipped = skipped
+            s.inbox.offset = 0
+            s.inbox.selected = 0
+            s.reload_inbox()
+            s.reload_browse()
+            s.picks.refresh()
         }
         .Indexed(code) => {
             if code == 0 { s.scan.added += 1 }
@@ -621,6 +644,9 @@ pub fn State.hear(mut s: State, move n: News) {
         }
         .Picks(reply) => {
             if reply.req == s.picks.req {
+                s.picks.top = reply.top
+                s.picks.unheard = reply.unheard
+                s.picks.albums = reply.albums
                 s.picks.fresh = reply.fresh
                 s.picks.recent = reply.recent
             }
@@ -648,6 +674,7 @@ pub fn State.hear(mut s: State, move n: News) {
             let index = s.player.following() ?? return
             s.record_end(old)
             s.player.index = index
+            s.played()
             s.player.ticket = ticket
             s.preview_seek = .None
             s.player.position_ms = 0
@@ -744,6 +771,7 @@ pub fn State.hear(mut s: State, move n: News) {
             s.player.loading = false
             s.player.error = ""
             if duration_ms > 0 { s.player.duration_ms = duration_ms }
+            s.played()
             if s.page is .Home { s.picks.refresh() }
         }
         .PlayerPosition { ticket, position_ms } => {

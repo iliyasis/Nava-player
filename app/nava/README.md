@@ -6,7 +6,7 @@ Nava is an offline-first music player for Windows, written in [Blood](https://bl
 
 Run `powershell -ExecutionPolicy Bypass -File app\nava\build.ps1 -Preview` from the repository root to build `out\Nava-Preview\Nava.exe` alongside the regular build. Pass `--home DIR` for a separate test library. The preview otherwise shares the usual Nava data directory.
 
-- In **Add music**, choose a file or folder or paste a path. Choose **Add all from path** for in-place playback. For a copy or move, choose **Review tracks** and approve each file.
+- In **Add music**, choose one or more songs with Ctrl or Shift, or select a folder. Nava indexes the selection automatically. **Copy or move files** opens the optional review workflow.
 - Search from the top of any page. **Ctrl+F** opens Library search. Both `artist:Parisa genre:Jazz` and `هنرمند:پریسا سبک:جاز` are supported. Home shortcuts open the album and artist grids or playlists. Album previews use embedded square artwork from a representative local file. The grid displays a placeholder when a cover is unavailable.
 - **Play selection** queues the current recommendations. Drag the timeline to preview a time and release to seek. The speaker button mutes and restores volume. The queue button always opens the Queue tab.
 - Choose **Settings → Reduce motion** to limit animations.
@@ -16,11 +16,15 @@ Home shows up to eight tracks and a reason for each. Clicking a suggestion repla
 
 ## Offline library
 
-Use **Add music → Add all from path** for a file or folder, or **Find music on this PC** to scan fixed drives. The worker skips hidden entries, dot files, the Windows directory at each drive root, reparse points, offline placeholders, empty files and files over 256 MiB. It checks audio extensions and reads tags where available. A supported extension does not guarantee playback. Files remain at their original paths. Stop keeps completed imports. Repeated paths and byte-identical copies are skipped. The separate review queue remains available for copy and move operations.
+Use **Add music → Scan PC** to scan fixed drives. The worker skips hidden entries, dot files, the Windows directory at each drive root, reparse points, offline placeholders, empty files and files over 256 MiB. It checks audio extensions and reads tags where available. A supported extension does not guarantee playback. Files remain at their original paths. Stop keeps completed imports. Repeated paths and byte-identical copies are skipped.
 
-Home shows recently added tracks, distinct recently completed tracks, genre browsing and recommendations. Choose a track on a shelf to play from that position.
+Home shows recent additions, recent playback starts, genre browsing and recommendations. Completed plays determine **My most played** (up to 50 tracks) and album rankings. **Yet to finish** offers up to 30 songs without a recorded completion. Counts start with this version. Click a collection to browse it or press its play icon to start the queue.
 
-In **Playlists**, choose a unique name. For manual lists, click **Add tracks**, then select tracks in order across pages or search results and click **Create**. Use **+** in the library to append tracks to the selected manual list. Smart playlists use a local search rule such as `genre:jazz`. The playlist header shows the count and total known duration.
+Use **+** beside a library track or in Player to choose an existing playlist or start a new one with that track. In **Playlists**, enter a unique name and choose **Create**. Use **Add tracks** to select multiple songs across pages and search results. The selection is saved in click order as a single undoable edit. Smart playlists use a local search rule such as `genre:jazz`.
+
+Click the current track or its cover to open Player. The queue opens over the current page; close it with Escape or the close icon. Player suggests editing missing titles, artists and albums.
+
+**Settings → Reset music library** requires confirmation. It stops playback and clears catalog entries, playlists, imports, listening history and tag restore history. Music files, written tags and preferences stay on disk. Reset is irreversible.
 
 The library thread resolves tracks before saving the playlist collection as a single JSON value under `playlists.v1` in the catalog's `meta` table. The window applies edits immediately, waits for acknowledgement before accepting another edit and rolls back failed saves. Undo/Redo keeps up to 50 edits in memory for the session. Large playlists are displayed 25 rows at a time; the complete selected list is held in memory.
 
@@ -73,7 +77,7 @@ The MSI installs under `%LOCALAPPDATA%\Programs\Nava` with a Start menu shortcut
 
 ## Import and review
 
-1. **Stage**: type a folder or single audio path in the Inbox page and press Stage, or run `--import` from the command line. The library thread walks audio files (skipping hidden entries and symlinks), reads tags through `sound`, fills gaps with filename/folder hints, computes a confidence score and a BLAKE3 content hash, and stores a pending row. Nothing in the source folder is moved or renamed during staging. Re-staging the same folder reports already-pending files instead of duplicating them.
+1. **Stage**: under **Copy or move files**, choose the destination and then the source folder, or run `--import` from the command line. Staging reads tags, estimates missing fields and records content hashes. To keep pending files in place instead, check individual rows and choose **Add selected**, or choose **Add all** across pages. Changed files and duplicates remain pending. Save any draft edits first.
 2. **Review**: open a pending row in the Inbox editor. Title, artist, album artist, album, genre, year, label, composer, track and disc are editable; technical fields (source path, destination root, format, folder, duration, confidence, cover flag) stay as staged. Low confidence and duplicate warnings are shown before filing.
 3. **Approve**: choose Copy (default) or Move and approve. The library thread re-hashes the source (refusing a changed or missing file), requires a title and destination, refuses files already filed or staged with the same bytes, chooses a collision-free name (`Title (2).ext` and onward), copies the file, inserts the track and updates the import atomically, then deletes the source only for Move.
 4. **Reject**: marks the row rejected and leaves the source file untouched.

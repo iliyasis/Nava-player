@@ -27,37 +27,9 @@ fn player_page(mut v: ui.View<Msg>, s: State, inner: f32) {
         }
         return
     }
-    lib_button(mut v,"edit",word(s,"Edit track","ویرایش آهنگ"),.EditCurrent)
+    playing_header(mut v,s)
     match p.panel {
-        .Queue => {
-            v.row("modes",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
-                inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,if p.shuffle { GOLD } else { RAISED },if p.shuffle { BG } else { TEXT },.Shuffle)
-                let key: Key = match p.repeat { .One => .RepeatOne, .All => .RepeatAll, .Off => .RepeatOff }
-                inbox_tone_button(mut v,"repeat",t(s,key),true,if p.repeat is .Off { RAISED } else { GOLD },if p.repeat is .Off { TEXT } else { BG },.Repeat)
-                v.text("count",vt(s,track_count_text(s.lang,p.queue.len())),v.style(ts(12.0,DIM)))
-            }
-            let end = std.num.min(p.offset + 20,p.queue.len())
-            if p.offset > 0 { lib_button(mut v,"back",t(s,.LibPrev),.QueuePage(p.offset - 20)) }
-            for i in p.offset..end {
-                let tr = p.queue[i]
-                v.row("entry$i",ui.Box { w: .Fill, gap: 6.0, align: .Center }) { v =>
-                    if i == p.index && !p.art.is_none() { v.image("cover",ui.Size { w: 50.0,h: 50.0 },p.art) }
-                    else { tile(mut v,tr.id,p.playing && i == p.index,50.0) }
-                    v.col("track",ui.Box { w: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 9.0 }) }) { v =>
-                        v.on_click(.PlayAt(i))
-                        v.text_box("title",lib_label(s,tr.title),.Fill,.Hug,v.style(tsf(14.0,if i == p.index { GOLD } else { TEXT },FACE_MEDIUM)))
-                        v.text_box("artist",lib_label(s,tr.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
-                    }
-                    if i == p.index {
-                        control(mut v,s,"current",if p.playing { .PlayerPause } else { .PlayerPlay },if p.playing { "\u{E769}" } else { "\u{E768}" },true,true,.TogglePlay)
-                    } else {
-                        inbox_tone_button(mut v,"up",t(s,.ListUp),i > 0,RAISED,TEXT,.QueueEdit(i,false))
-                        inbox_tone_button(mut v,"remove",t(s,.ListRemove),true,RAISED,RED,.QueueEdit(i,true))
-                    }
-                }
-            }
-            if end < p.queue.len() { lib_button(mut v,"more",t(s,.LibNext),.QueuePage(end)) }
-        }
+        .Queue => queue_rows(mut v,s)
         .Lyrics => {
             if !p.art.is_none() { v.image("cover",ui.Size { w: 152.0,h: 152.0 },p.art) }
             let d = p.details
@@ -126,4 +98,35 @@ fn edit_form(mut v: ui.View<Msg>,s: State,inner: f32) {
         }
         if e.notice is .Some(key) { para(mut v,s,"notice",s.lang.text(key),14.0,TEXT,FACE,inner) }
     }
+}
+
+fn queue_rows(mut v: ui.View<Msg>,s: State) {
+    let p = s.player
+    v.row("modes",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
+        inbox_tone_button(mut v,"shuffle",t(s,.Shuffle),true,if p.shuffle { GOLD } else { RAISED },if p.shuffle { BG } else { TEXT },.Shuffle)
+        let key: Key = match p.repeat { .One => .RepeatOne, .All => .RepeatAll, .Off => .RepeatOff }
+        inbox_tone_button(mut v,"repeat",t(s,key),true,if p.repeat is .Off { RAISED } else { GOLD },if p.repeat is .Off { TEXT } else { BG },.Repeat)
+        v.text("count",vt(s,track_count_text(s.lang,p.queue.len())),v.style(ts(12.0,DIM)))
+    }
+    let end = std.num.min(p.offset + 20,p.queue.len())
+    if p.offset > 0 { lib_button(mut v,"back",t(s,.LibPrev),.QueuePage(p.offset - 20)) }
+    for i in p.offset..end {
+        let tr = p.queue[i]
+        v.row("entry$i",ui.Box { w: .Fill, gap: 6.0, align: .Center }) { v =>
+            if i == p.index && !p.art.is_none() { v.image("cover",ui.Size { w: 50.0,h: 50.0 },p.art) }
+            else { tile(mut v,tr.id,p.playing && i == p.index,50.0) }
+            v.col("track",ui.Box { w: .Fill, pad: ui.Insets.all(10.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 9.0 }) }) { v =>
+                v.on_click(.PlayAt(i))
+                v.text_box("title",lib_label(s,tr.title),.Fill,.Hug,v.style(tsf(14.0,if i == p.index { GOLD } else { TEXT },FACE_MEDIUM)))
+                v.text_box("artist",lib_label(s,tr.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
+            }
+            if i == p.index {
+                control(mut v,s,"current",if p.playing { .PlayerPause } else { .PlayerPlay },if p.playing { "\u{E769}" } else { "\u{E768}" },true,true,.TogglePlay)
+            } else {
+                control(mut v,s,"up",.ListUp,"\u{E74A}",i > 0,false,.QueueEdit(i,false))
+                control(mut v,s,"remove",.ListRemove,"\u{E711}",true,false,.QueueEdit(i,true))
+            }
+        }
+    }
+    if end < p.queue.len() { lib_button(mut v,"more",t(s,.LibNext),.QueuePage(end)) }
 }

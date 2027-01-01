@@ -535,6 +535,7 @@ fn inbox_row(mut v: ui.View<Msg>, s: State, ix: u64) {
     }) { v =>
         v.on_click(.OpenImport(id))
         v.row("top", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { v =>
+            control(mut v,s,"mark",.InboxReviewTitle,if s.flow.marked.contains(id) { "\u{E73D}" } else { "\u{E739}" },true,false,.Mark(id))
             v.text_box("title", title, .Fill, .Hug, v.style(tsf(13.5, TEXT, FACE_MEDIUM)))
             v.text("score", vt(s, "${confidence}%"), v.style(tsf(11.5, color, FACE_MEDIUM)))
         }
@@ -630,36 +631,8 @@ fn inbox_page(mut v: ui.View<Msg>, s: State, inner: f32) {
     let pad_inner = inner - 36.0
     let card_w = inner - 32.0
     v.col("inbox", ui.Box { w: .Fill, gap: 14.0 }) { v =>
-        // Stage card: type a path and send it to the library thread's inbox.
-        v.col("stage-card", ui.Box {
-            w: .Fill,
-            pad: ui.Insets.all(18.0),
-            gap: 12.0,
-            style: v.style(ui.Style { bg: .Some(ink(CARD)), radius: 16.0 }),
-        }) { v =>
-            v.row("stage-head", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { v =>
-                v.col("stage-titles", ui.Box { w: .Fill, gap: 4.0 }) { v =>
-                    v.text("t", t(s, .InboxStageTitle), v.style(tsf(18.0, TEXT, FACE_SEMIBOLD)))
-                    para(mut v, s, "h", s.lang.text(.InboxStageHint), 13.0, DIM, FACE, pad_inner - 280.0)
-                }
-                v.row("stats", ui.Box { gap: 10.0, align: .Center }) { v =>
-                    v.text("pending", vt(s, "${s.inbox.total} ${s.lang.text(.InboxPending)}"), v.style(tsf(12.5, GOLD, FACE_MEDIUM)))
-                    v.text("approved", vt(s, "${s.inbox.approved} ${s.lang.text(.InboxApproved)}"), v.style(ts(12.5, TEAL)))
-                    v.text("rejected", vt(s, "${s.inbox.rejected} ${s.lang.text(.InboxRejected)}"), v.style(ts(12.5, DIM)))
-                }
-            }
-            v.row("choose",ui.Box { w: .Fill, gap: 10.0 }) { v =>
-                inbox_tone_button(mut v,"file",t(s,.PickFile),!s.inbox.staging,RAISED,TEXT,.SelectPath(1))
-                inbox_tone_button(mut v,"folder",t(s,.PickFolder),!s.inbox.staging,RAISED,TEXT,.SelectPath(2))
-            }
-            inbox_text_field(mut v, s, "inbox-source", .InboxSource, .Source, s.inbox.source)
-            scan_controls(mut v,s,pad_inner)
-            v.row("stage-row", ui.Box { w: .Fill, gap: 10.0, align: .End }) { v =>
-                inbox_text_field(mut v, s, "inbox-dest", .InboxDest, .Dest, s.inbox.dest)
-                inbox_tone_button(mut v,"dest",t(s,.ChooseDest),!s.inbox.staging,RAISED,TEXT,.SelectPath(3))
-                let stage_label = if s.inbox.staging { t(s, .InboxStaging) } else { t(s, .InboxStage) }
-                inbox_tone_button(mut v, "inbox-stage-btn", stage_label, !s.inbox.staging, GOLD, BG, .StageImport)
-            }
+        v.col("stage-card",ui.Box { w: .Fill,pad: ui.Insets.all(18.0),gap: 14.0,style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 18.0 }) }) { v =>
+            sources(mut v,s,pad_inner)
             if !s.inbox.action_error.is_empty() {
                 v.col("i-err", ui.Box {
                     w: .Fill,
@@ -681,6 +654,12 @@ fn inbox_page(mut v: ui.View<Msg>, s: State, inner: f32) {
             }
         }
 
+        if s.flow.resolved {
+            v.text("results",word(s,"${s.flow.added} added · ${s.flow.skipped} need review","${s.flow.added} افزوده شد · ${s.flow.skipped} نیازمند بررسی"),v.style(ts(14.0,TEAL)))
+        }
+        if s.inbox.total == 0 && s.inbox.error.is_empty() { return }
+        batch_bar(mut v,s)
+        if s.flow.batch_busy { return }
         // Review queue and selected draft.
         v.col("queue-card", ui.Box {
             w: .Fill,
@@ -987,9 +966,12 @@ fn player_bar(mut v: ui.View<Msg>, s: State, win_w: f32) {
         style: v.style(ui.Style { bg: .Some(ink(0x20202c)) }),
     }) { v =>
         v.row("p-row", ui.Box { w: .Fill, align: .Center, gap: 14.0 }) { v =>
+            v.col("cover-hit",ui.Box { w: fixed(52.0),h: fixed(52.0) }) { v =>
+            v.on_click(.Go(if p.has { .Player } else { .Library }))
             if !p.art.is_none() && win_w > 720.0 {
                 v.image("album",ui.Size { w: 52.0, h: 52.0 },p.art)
             } else { tile(mut v,if track is .Some(r) { r.id } else { 0 },p.playing,52.0) }
+            }
             v.col("p-info", ui.Box { w: .Fill, gap: 2.0 }) { v =>
                 v.on_click(.Go(if p.has { .Player } else { .Library }))
                 if track is .Some(tr) {
@@ -1039,7 +1021,7 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
     let enabled = l.ready && !l.busy
     list_header(mut v,s,available)
     if l.failed { v.text("failure", t(s,.ListFailed), v.style(ts(13.0, RED))) }
-    if l.book.items.is_empty() { return }
+    if l.book.items.is_empty() || s.building { return }
     v.row("lists", ui.Box { w: .Fill, gap: 12.0 }) { v =>
         v.col("rail", ui.Box { w: .Fixed { pt: 158.0 }, gap: 6.0 }) { v =>
             for i in 0..l.book.items.len() {
@@ -1053,16 +1035,16 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
             if l.index < l.book.items.len() {
                 let item = l.book.items[l.index]
                 let manual = item.rule.is_empty()
-                v.text_box("selected",vt(s,item.name),.Fill,.Hug,v.style(tsf(22.0,TEXT,FACE_BOLD)))
+                if manual { playlist_suggestions(mut v,s) }
                 if manual && l.rows.is_empty() && !l.busy { para(mut v,s,"help",s.lang.text(.EmptyList),14.0,DIM,FACE,available-190.0) }
                 v.row("tools", ui.Box { w: .Fill, gap: 8.0 }) { v =>
                     if manual {
                         let add = if s.player.current() is .Some(tr) { !item.ids.contains(tr.id) } else { false }
-                        inbox_tone_button(mut v, "add", t(s,.ListAdd), enabled && add, GOLD, BG, .ListEdit(.Add))
+                        if s.player.has { control(mut v,s,"add",.ListAdd,"\u{E710}",enabled && add,false,.ListEdit(.Add)) }
                     } else {
                         v.text_box("rule", vt(s,item.rule), .Fill, .Hug, v.style(ts(14.0, GOLD)))
                     }
-                    if !s.deleting_list { inbox_tone_button(mut v,"delete",t(s,.ListDelete),enabled,RED_BG,RED,.ConfirmDelete) }
+                    if !s.deleting_list { control(mut v,s,"delete",.ListDelete,"\u{E74D}",enabled,false,.ConfirmDelete) }
                 }
                 if s.deleting_list {
                     v.row("ask",ui.Box { w: .Fill,align: .Center,gap: 10.0 }) { v =>
@@ -1090,8 +1072,8 @@ fn lists_page(mut v: ui.View<Msg>, s: State) {
                                 v.text_box("artist", lib_label(s,tr.artist), .Fill, .Hug, v.style(ts(12.0,DIM)))
                             }
                             if manual {
-                                inbox_tone_button(mut v,"up",t(s,.ListUp),k > 0,RAISED,TEXT,.ListEdit(.Up(k)))
-                                inbox_tone_button(mut v,"remove",t(s,.ListRemove),true,RAISED,RED,.ListEdit(.Remove(k)))
+                                control(mut v,s,"up",.ListUp,"\u{E74A}",k > 0,false,.ListEdit(.Up(k)))
+                                control(mut v,s,"remove",.ListRemove,"\u{E711}",true,false,.ListEdit(.Remove(k)))
                             }
                         }
                     }
@@ -1113,6 +1095,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
                 if p.has {
                     let row = p.queue[p.index]
                     v.row("now",ui.Box { w: .Fill,gap: 18.0,align: .Center }) { v =>
+                        v.on_click(.Go(.Player))
                         v.col("info",ui.Box { w: .Fill,gap: 6.0 }) { v =>
                             v.text("queue",t(s,.PlayerNowPlaying),v.style(tsf(13.0,TEAL,FACE_MEDIUM)))
                             v.text_box("title",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(32.0,TEXT,FACE_BOLD)))
@@ -1155,6 +1138,7 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
         }
         .Settings => {
             language_card(mut v, s, inner)
+            inbox_tone_button(mut v,"reset",word(s,"Reset music library","بازنشانی کتابخانهٔ موسیقی"),s.can_reset(),RED_BG,RED,.AskReset)
             v.row("about",ui.Box { w: .Fill,align: .Center,gap: 12.0 }) { v =>
                 inbox_tone_button(mut v,"details",t(s,.Diagnostics),true,RAISED,TEXT,.Diagnostics)
                 v.text("version",t(s,.Version),v.style(ts(13.0,DIM)))
@@ -1171,10 +1155,19 @@ fn body(mut v: ui.View<Msg>, s: State, inner: f32) {
 }
 
 pub fn draw(mut v: ui.View<Msg>, s: State) {
+    v.stack("window",ui.Box { w: .Fill,h: .Fill }) { v =>
+        workspace(mut v,s)
+        if !(s.flow.dialog is .None) { flow_dialog(mut v,s) }
+    }
+}
+
+fn workspace(mut v: ui.View<Msg>,s: State) {
     if s.editing {
+        v.key(.Escape,ui.Mods {},.CloseEdit)
         editor_dialog(mut v,s)
         return
     }
+    if s.flow.dialog is .None {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Char { ch: 102 },ctrl,.FocusSearch)
     v.key(.Left,ctrl,.PrevTrack)
@@ -1184,6 +1177,7 @@ pub fn draw(mut v: ui.View<Msg>, s: State) {
         v.key(.Space,ui.Mods {},.TogglePlay)
         v.key(.Left,ui.Mods {},.Skip(false))
         v.key(.Right,ui.Mods {},.Skip(true))
+    }
     }
     let width = v.width()
     let rail = if width < 1050.0 { 192.0f32 } else { 218.0f32 }

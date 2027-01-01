@@ -27,7 +27,7 @@ pub struct ListReply {
 }
 
 @derive(Copy)
-pub enum ListEdit { Create, Rename, Delete, Add, Remove(u64), Up(u64), Undo, Redo }
+pub enum ListEdit { Create, Rename, Delete, Add, Append, Remove(u64), Up(u64), Undo, Redo }
 
 struct Snapshot { text: str, index: u64 }
 
@@ -92,6 +92,7 @@ fn Lists.receive(mut l: Lists, move reply: ListReply) {
                 if l.undo.len() >= 50 { let _ = try l.undo.remove(0) }
                 l.undo.push(prev)
                 l.redo = []
+                if l.action is .Append { l.selected = [] }
                 if l.action is .Create || l.action is .Rename { l.name = ""; l.rule = ""; l.selected = [] }
             }
         }
@@ -140,6 +141,13 @@ fn Lists.change(mut l: Lists, edit: ListEdit, current: Option<TrackRow>) {
             match edit {
                 .Delete => { let _ = try l.book.items.remove(i); l.index = 0 }
                 .Rename => { l.book.items[i].name = name }
+                .Append => {
+                    let before = l.book.items[i].ids.len()
+                    for id in l.selected {
+                        if !l.book.items[i].ids.contains(id) { l.book.items[i].ids.push(id) }
+                    }
+                    if before == l.book.items[i].ids.len() { return }
+                }
                 .Add => {
                     let .Some(t) = current else { return }
                     if l.book.items[i].ids.contains(t.id) { return }
@@ -283,6 +291,34 @@ test "playlist creation saves a multi-selection in click order as one undoable e
         s.edit_list(.Undo)
         sync_lists(mut s,mut c)
         assert s.lists.book.items.is_empty()
+    }
+}
+
+test "add to an existing playlist from a row and append more songs in one undo step" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        for i in 1u64..4 { c.add_track("$i","A","Record","$i.wav")? }
+        let s = State {}
+        let cmds = ui.Cmds.new<Msg>()
+        s.go(.Playlists)
+        sync_lists(mut s,mut c)
+        s.lists.name = "Mix"
+        s.edit_list(.Create)
+        sync_lists(mut s,mut c)
+        s.browse.rows = [.Track(TrackRow { id: 2 })]
+        on(mut s,.PickList(0),mut cmds)
+        on(mut s,.SaveTo(0),mut cmds)
+        sync_lists(mut s,mut c)
+        assert s.flow.dialog is .None && s.lists.rows[0].id == 2
+        on(mut s,.AddTracks,mut cmds)
+        for id in [3u64,2u64,1u64] { on(mut s,.ChooseRow(id),mut cmds) }
+        s.edit_list(.Append)
+        sync_lists(mut s,mut c)
+        assert !s.building && s.lists.rows.len() == 3 && s.lists.rows[1].id == 3
+        s.edit_list(.Undo)
+        sync_lists(mut s,mut c)
+        assert s.lists.rows.len() == 1
     }
 }
 

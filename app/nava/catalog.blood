@@ -105,6 +105,7 @@ CREATE INDEX IF NOT EXISTS tracks_hash_idx ON tracks(content_hash);
 priv fn apply_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec(SCHEMA_V1)?
     let _ = db.exec(SCHEMA_V2)?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS plays (track INTEGER PRIMARY KEY, times INTEGER NOT NULL)")?
     let _ = db.exec("CREATE TABLE IF NOT EXISTS tag_history (id INTEGER PRIMARY KEY, track INTEGER NOT NULL, prior BLOB NOT NULL, result BLOB NOT NULL, block BLOB NOT NULL)")?
     let _ = db.exec("CREATE TABLE IF NOT EXISTS tag_pending (track INTEGER PRIMARY KEY, prior BLOB NOT NULL, result BLOB NOT NULL)")?
     let _ = db.exec_params(
@@ -1475,6 +1476,50 @@ test "a version 1 catalog migrates to version 2 and keeps its tracks and search"
         }
         let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
     }
+}
+
+/// A library reset is entirely local to SQLite. Never unlink a media file.
+fn Catalog.reset_library(mut c: Catalog) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = c.db.exec("BEGIN IMMEDIATE")?
+        let _ = c.db.exec("DELETE FROM tracks")?
+        let _ = c.db.exec("DELETE FROM imports")?
+        let _ = c.db.exec("DELETE FROM tag_history")?
+        let _ = c.db.exec("DELETE FROM tag_pending")?
+        let _ = c.db.exec("DELETE FROM plays")?
+        let _ = c.db.exec("DELETE FROM meta WHERE key IN ('playlists.v1','recent.v1','opened.v1')")?
+        let _ = c.db.exec("COMMIT")?
+        true
+    } catch { _ => {
+        let _ = try c.db.exec("ROLLBACK")
+        false
+    } }
+}
+
+fn Catalog.resolve_batch(mut c: Catalog,ids: Vec<u64>) -> (u64,u64) needs { std.sys.Fs } {
+    let rows = (try c.db.query("SELECT id FROM imports WHERE status='pending' ORDER BY id")).ok() ?? return (0,1)
+    let added = 0u64
+    let skipped = 0u64
+    for row in rows.rows {
+        let id = (row.vals[0].as_i64() ?? continue).to_u64()
+        if !ids.is_empty() && !ids.contains(id) { continue }
+        let .Some(old) = load_import(mut c,id) ?? .None else { skipped += 1; continue }
+        if old.fields.title.trim().is_empty() || old.hash.is_empty() || hash_file(old.fields.source_path) != .Some(old.hash.clone()) {
+            skipped += 1
+            continue
+        }
+        let ok = try {
+            let _ = c.db.exec("BEGIN")?
+            let code = c.index_local(Extracted { fields: copy_fields(old.fields),content_hash: old.hash.clone() })?
+            if code == 0 {
+                let _ = c.db.exec_params("UPDATE imports SET status='approved',resolved_path=source_path WHERE id=?",[bsqlite.OwnedVal.Int(id.to_i64())])?
+            }
+            let _ = c.db.exec("COMMIT")?
+            code == 0
+        } catch { _ => { let _ = try c.db.exec("ROLLBACK"); false } }
+        if ok { added += 1 } else { skipped += 1 }
+    }
+    (added,skipped)
 }
 
 /// 0 inserted, 1 existing path or identical bytes. Never overwrite edited metadata.
