@@ -48,6 +48,11 @@ fn serve_catalog(mut cat: Catalog, inbox: std.sync.Channel<ToLibrary>, news: std
             .Details(load) => { let _ = news.try_send(.Details(track_details(load))) }
             .Revise(before,after) => { let _ = news.try_send(.Revised(cat.revise(before,after) ?? false)) }
             .FileTags(row,restore) => { let _ = news.try_send(.FileResult(cat.file_tags(row,restore) ?? false)) }
+            .ResetLibrary => { let _ = news.try_send(.ResetDone(cat.reset_library())) }
+            .Resolve(ids) => {
+                let (added,skipped) = cat.resolve_batch(ids)
+                let _ = news.try_send(.Resolved(added,skipped))
+            }
             .Index(x) => { let _ = news.try_send(.Indexed(cat.index_local(x) ?? 2u8)) }
             .Recommend(q) => { let _ = news.try_send(.Picks(cat.recommend(q))) }
             .Browse(req) => {
@@ -106,6 +111,8 @@ fn serve_unavailable(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<
             .Details(_) => {}
             .Revise(_,_) => { let _ = news.try_send(.Revised(false)) }
             .FileTags(_,_) => { let _ = news.try_send(.FileResult(false)) }
+            .ResetLibrary => { let _ = news.try_send(.ResetDone(false)) }
+            .Resolve(_) => { let _ = news.try_send(.Resolved(0,1)) }
             .Index(_) => { let _ = news.try_send(.Indexed(2)) }
             .Recommend(q) => { let _ = news.try_send(.Picks(PickReply { req: q.req, failed: true })) }
             .Browse(req) => {
@@ -280,9 +287,19 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 if n > 0 {
                     let path = std.text.from_utf8_lossy(path_buf[..n.to_u64()])
                     if mode == 3 { s.set_import_dest(path) }
-                    else {
+                    else if mode == 5 {
                         s.set_import_source(path)
                         s.inbox.mode = .Copy
+                        s.stage_import()
+                    } else {
+                        s.drops.push(path)
+                        if mode == 1 {
+                            loop {
+                                let more = NativeLocale.pick(host,4,mut path_buf)
+                                if more <= 0 { break }
+                                s.drops.push(std.text.from_utf8_lossy(path_buf[..more.to_u64()]))
+                            }
+                        }
                     }
                     s.inbox.action_error = ""
                     s.inbox.notice = .None
@@ -299,12 +316,20 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 else if event == -1 || (event == -4 && !s.player.playing) || (event == -5 && s.player.playing) { s.toggle_play() }
                 r.invalidate(ui.app.MAIN)
             }
-            if !s.scan.busy && !s.inbox.staging && !s.drops.is_empty() {
+            if !s.flow.reset_busy && !s.scan.busy && !s.inbox.staging && !s.drops.is_empty() {
                 s.stage_drop()
                 r.invalidate(ui.app.MAIN)
             }
             // A pure state change that bumps `browse.req` becomes one order to the library
             // thread. Old answers stay harmless: `hear` drops any page but the newest.
+            if s.flow.reset_send {
+                s.flow.reset_send = false
+                let _ = orders.try_send(.ResetLibrary)
+            }
+            if s.flow.batch_send {
+                s.flow.batch_send = false
+                let _ = orders.try_send(.Resolve(std.mem.replace(mut s.flow.marked,[])))
+            }
             if s.scan.start {
                 let stale: Vec<bool> = []
                 let _ = stop.drain(mut stale)
@@ -445,6 +470,12 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
             let _ = news.drain(mut got)
             if !got.is_empty() {
                 for x in move got {
+                    if x is .ResetDone(ok) && ok {
+                        let _ = player_orders.try_send(.Stop)
+                        if !s.player.art.is_none() {
+                            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(s.player.art) }
+                        }
+                    }
                     if x is .Samples { ticket, wave } {
                         if visual && frames.len() < 2 { let _ = frames.try_send(.Wave { ticket, wave: wave.clone() }) }
                     } else if x is .AlbumArt { req, index, pixels } {
@@ -469,7 +500,7 @@ pub fn run_app(home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 }
                 r.invalidate(ui.app.MAIN)
             }
-            if s.picks.req != sent_picks {
+            if !s.flow.reset_busy && s.picks.req != sent_picks {
                 let _ = orders.try_send(.Recommend(s.pick_request()))
                 sent_picks = s.picks.req
             }

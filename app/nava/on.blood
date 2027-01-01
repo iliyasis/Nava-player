@@ -8,6 +8,21 @@ pub enum Msg {
     BrowseFacet(Facet)
     ConfirmDelete
     OpenQueue
+    Dismiss
+    AskReset
+    ResetLibrary
+    AdvancedImport
+    Mark(u64)
+    Resolve(bool)
+    PickList(u64)
+    PickCurrent
+    SaveTo(u64)
+    NewWithTrack
+    Top(u64)
+    HomeList(bool)
+    Rediscover(u64)
+    Album(u64)
+    Suggest(u64)
     PlayMix
     SelectPath(u8)
     Diagnostics
@@ -21,6 +36,8 @@ pub enum Msg {
     ScanLocal(bool)
     StopScan
     Builder
+    AddTracks
+    RenameList
     ChooseTracks
     ChooseRow(u64)
     Enqueue(u64)
@@ -98,9 +115,71 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ConfirmDelete => { s.deleting_list = !s.deleting_list }
         .FocusSearch => {
             s.go(.Library)
-            cmds.focus(ui.key("root").child("workspace").child("main").child("top").child("search").child("q"))
+            cmds.focus(ui.key("window").child("root").child("workspace").child("main").child("top").child("search").child("q"))
         }
-        .OpenQueue => { s.player.panel = .Queue; s.go(.Player) }
+        .OpenQueue => { s.flow.dialog = .Queue; s.player.offset = s.player.index/20*20 }
+        .Dismiss => if !s.flow.reset_busy && !s.flow.saving { s.flow.dialog = .None; s.flow.track = TrackRow {} }
+        .AskReset => if s.can_reset() { s.flow.dialog = .Reset }
+        .ResetLibrary => if s.flow.dialog is .Reset && s.can_reset() { s.flow.reset_busy = true; s.flow.reset_send = true }
+        .AdvancedImport => { s.flow.advanced = !s.flow.advanced }
+        .Mark(id) => if !s.flow.batch_busy {
+            for i in 0u64..s.flow.marked.len() {
+                if s.flow.marked[i] == id { let _ = try s.flow.marked.remove(i); return }
+            }
+            s.flow.marked.push(id)
+        }
+        .Resolve(all) => if !s.flow.batch_busy && !s.inbox.busy && (all || !s.flow.marked.is_empty()) {
+            if all { s.flow.marked = [] }
+            s.flow.batch_send = true
+            s.flow.batch_busy = true
+        }
+        .PickList(i) => if i < s.browse.rows.len() {
+            if s.browse.rows[i] is .Track(row) { s.pick_list(copy_track(row)) }
+        }
+        .PickCurrent => if s.player.current() is .Some(row) { s.pick_list(copy_track(row)) }
+        .SaveTo(i) => s.save_to(i)
+        .NewWithTrack => if s.flow.track.id > 0 && !s.lists.busy {
+            s.flow.appending = false
+            s.flow.renaming = false
+            s.lists.selected = [s.flow.track.id]
+            s.lists.name = ""
+            s.lists.rule = ""
+            s.flow.dialog = .None
+            s.building = true
+            s.choosing = false
+            s.smart = false
+            s.go(.Playlists)
+        }
+        .HomeList(top) => { s.flow.dialog = if top { .Top } else { .Rediscover } }
+        .Rediscover(i) => if i < s.picks.unheard.len() {
+            s.flow.dialog = .None
+            s.player.queue = []
+            for row in s.picks.unheard { s.player.queue.push(copy_track(row)) }
+            s.player.index = i
+            s.player.has = true
+            s.player.new_order()
+            s.play_at(i)
+        }
+        .Top(i) => if i < s.picks.top.len() {
+            s.flow.dialog = .None
+            s.player.queue = []
+            for row in s.picks.top { s.player.queue.push(copy_track(row)) }
+            s.player.index = i
+            s.player.has = true
+            s.player.new_order()
+            s.play_at(i)
+        }
+        .Album(i) => if i < s.picks.albums.len() {
+            let row = s.picks.albums[i]
+            s.browse.group = row.album.clone()
+            s.browse.detail = row.album_artist.clone()
+            s.browse.facet = .Albums
+            s.browse.query = ""
+            s.browse.in_group = true
+            s.browse.offset = 0
+            s.go(.Library)
+        }
+        .Suggest(i) => if i < s.picks.rows.len() { s.lists.change(.Add,.Some(copy_track(s.picks.rows[i].track))) }
         .PlayMix => if !s.picks.busy && !s.picks.rows.is_empty() {
             let tracks: Vec<TrackRow> = []
             for pick in s.picks.rows { tracks.push(copy_track(pick.track)) }
@@ -122,6 +201,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Scrub(x) => if s.player.has { s.preview_seek = .Some(x) }
         .CancelScrub => { s.preview_seek = .None }
         .Panel(panel) => {
+            if panel is .Queue { s.flow.dialog = .Queue; s.player.offset = s.player.index/20*20; return }
             s.editor.confirm = .None
             s.player.panel = panel
         }
@@ -138,7 +218,29 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.editing = true
             }
         }
-        .Builder => { s.building = !s.building; s.lists.name = ""; s.lists.rule = ""; s.smart = false; s.lists.selected = []; s.choosing = false }
+        .Builder => {
+            s.building = !s.building
+            s.lists.name = ""
+            s.lists.rule = ""
+            s.smart = false
+            s.lists.selected = []
+            s.choosing = false
+            s.flow.appending = false
+            s.flow.renaming = false
+        }
+        .RenameList => if s.lists.index < s.lists.book.items.len() {
+            s.flow.renaming = true
+            s.building = true
+            s.lists.name = s.lists.book.items[s.lists.index].name.clone()
+        }
+        .AddTracks => if s.lists.index < s.lists.book.items.len() && !s.lists.busy {
+            s.flow.appending = true
+            s.building = true
+            s.choosing = true
+            s.smart = false
+            s.lists.selected = []
+            s.open_facet(.Tracks)
+        }
         .ChooseTracks => {
             s.choosing = !s.choosing
             if s.choosing { s.open_facet(.Tracks) }
@@ -166,6 +268,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if fresh { for row in s.picks.fresh { rows.push(copy_track(row)) } }
             else { for row in s.picks.recent { rows.push(copy_track(row)) } }
             if i < rows.len() {
+                if s.player.is_current(rows[i].id) { s.go(.Player); return }
                 s.player.queue = rows
                 s.player.has = true
                 s.player.index = i
@@ -186,7 +289,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SaveMeta => s.submit_revision(false)
         .UndoMeta => s.submit_revision(true)
-        .PlayAt(i) => s.play_at(i)
+        .PlayAt(i) => {
+            if s.player.has && i == s.player.index { s.flow.dialog = .None; s.go(.Player) }
+            else { s.play_at(i) }
+        }
         .QueueEdit(i,remove) => s.queue_edit(i,remove)
         .QueuePage(i) => if i < s.player.queue.len() { s.player.offset = i }
         .Shuffle => s.shuffle_queue()
@@ -199,8 +305,9 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let ms = s.player.position_ms
             s.seek_ms(if forward { ms + 5000 } else if ms > 5000 { ms - 5000 } else { 0 })
         }
-        .PlayPick(id) => s.play_pick(id)
+        .PlayPick(id) => if s.player.is_current(id) { s.go(.Player) } else { s.play_pick(id) }
         .ClearHistory => {
+            s.picks.started = []
             s.picks.finished = []
             s.picks.clear = true
             s.picks.refresh()
@@ -213,7 +320,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ListOpen(i) => { s.deleting_list = false; s.lists.select(i) }
         .ListPage(offset) => if !s.lists.busy && offset < s.lists.rows.len() { s.lists.offset = offset }
-        .ListPlay(i) => s.play_list(i)
+        .ListPlay(i) => if i < s.lists.rows.len() && s.player.is_current(s.lists.rows[i].id) { s.go(.Player) } else { s.play_list(i) }
         .Go(p) => s.go(p)
         .SetLang(l) => s.set_lang(l)
         .OpenFacet(f) => s.open_facet(f)
@@ -237,7 +344,12 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .SaveImport => s.save_import()
         .ApproveImport => s.approve_selected()
         .RejectImport => s.reject_selected()
-        .PlayTrack(ix) => s.play_row(ix)
+        .PlayTrack(ix) => {
+            if ix < s.browse.rows.len() {
+                if s.browse.rows[ix] is .Track(row) && s.player.is_current(row.id) { s.go(.Player); return }
+            }
+            s.play_row(ix)
+        }
         .TogglePlay => s.toggle_play()
         .PrevTrack => s.prev_track()
         .NextTrack => s.next_track()
@@ -278,7 +390,8 @@ test "home shortcuts, player controls and search route to their intended views" 
     on(mut s,.PlayMix,mut c)
     assert s.player.queue.len() == 3 && s.player.is_current(1) && s.player.playing
     on(mut s,.OpenQueue,mut c)
-    assert s.page is .Player && s.player.panel is .Queue
+    assert s.flow.dialog is .Queue
+    on(mut s,.Dismiss,mut c)
     on(mut s,.SearchQuery("هنرمند:پریسا"),mut c)
     assert s.page is .Library && s.browse.searching()
     on(mut s,.BrowseFacet(.Artists),mut c)

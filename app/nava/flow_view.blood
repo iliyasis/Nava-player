@@ -1,0 +1,205 @@
+namespace nava
+
+fn sources(mut v: ui.View<Msg>,s: State,width: f32) {
+    let enabled = !s.inbox.staging && !s.scan.busy && !s.flow.batch_busy
+    v.row("auto",ui.Box { w: .Fill,align: .Center,gap: 16.0,pad: ui.Insets.all(20.0),
+        style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x30294f),to: ink(0x553657),vertical: false }),radius: 18.0 }) }) { v =>
+        glyph(mut v,"icon","\u{EDE3}",32.0,TEAL)
+        v.col("copy",ui.Box { w: .Fill,gap: 6.0 }) { v =>
+            v.text_box("title",word(s,"Find my music","آهنگ‌هایم را پیدا کن"),.Fill,.Hug,v.style(tsf(21.0,TEXT,FACE_BOLD)))
+            para(mut v,s,"help",if s.lang.rtl() { "نوا دیسک‌های داخلی را می‌گردد و آهنگ‌ها را بدون جابه‌جایی اضافه می‌کند." }
+                else { "Scan fixed drives and add songs where they are. Your files stay put." },14.0,TEXT,FACE,width-210.0)
+        }
+        inbox_tone_button(mut v,"scan",word(s,"Scan PC","شروع جست‌وجو"),enabled,TEAL,BG,.ScanLocal(true))
+    }
+    v.row("choose",ui.Box { w: .Fill,gap: 12.0 }) { v =>
+        for mode in [1u8,2u8] {
+            let files = mode == 1
+            v.row("pick$mode",ui.Box { w: .Fill,align: .Center,gap: 12.0,pad: ui.Insets.all(16.0),
+                style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 16.0 }) }) { v =>
+                if enabled { v.on_click(.SelectPath(mode)) }
+                glyph(mut v,"icon",if files { "\u{E8D6}" } else { "\u{E8B7}" },23.0,if enabled { GOLD } else { DIM })
+                v.text_box("label",if files { word(s,"Choose songs","انتخاب چند آهنگ") } else { t(s,.PickFolder) },.Fill,.Hug,v.style(tsf(16.0,TEXT,FACE_MEDIUM)))
+            }
+        }
+    }
+    para(mut v,s,"drop",if s.lang.rtl() { "چند فایل را با Ctrl یا Shift انتخاب کنید یا یک پوشه را اینجا بکشید. افزودن خودکار است و تکراری‌ها رد می‌شوند." }
+        else { "Select multiple songs with Ctrl or Shift, or drop a folder here. Songs are added automatically. Duplicates are skipped." },14.0,DIM,FACE,width)
+    scan_controls(mut v,s,width)
+    lib_button(mut v,"advanced",word(s,"Copy or move files…","کپی یا انتقال فایل‌ها…"),.AdvancedImport)
+    if s.flow.advanced {
+        para(mut v,s,"policy",if s.lang.rtl() { "فقط برای تغییر محل فایل‌ها: ابتدا مقصد و سپس پوشهٔ مبدأ را انتخاب کنید. پیش از هر انتقال از شما تأیید می‌گیریم." }
+            else { "Only for relocating files: choose a destination, then a source folder. Moving a file always requires approval." },13.0,DIM,FACE,width)
+        v.row("paths",ui.Box { w: .Fill,gap: 8.0,align: .Center }) { v =>
+            inbox_tone_button(mut v,"dest",t(s,.ChooseDest),enabled,RAISED,TEXT,.SelectPath(3))
+            v.text_box("folder",if s.inbox.dest.is_empty() { t(s,.DestinationHint) } else { vt(s,s.inbox.dest) },.Fill,.Hug,v.style(ts(12.0,DIM)))
+            inbox_tone_button(mut v,"review",t(s,.InboxStage),enabled,GOLD,BG,.SelectPath(5))
+        }
+    }
+}
+
+fn batch_bar(mut v: ui.View<Msg>,s: State) {
+    if s.flow.batch_busy { v.text("busy",t(s,.InboxStaging),v.style(ts(15.0,TEAL))); return }
+    let n = s.flow.marked.len()
+    v.row("batch",ui.Box { w: .Fill,align: .Center,gap: 8.0 }) { v =>
+        v.text_box("selection",word(s,"Keep files in place","بدون انتقال فایل"),.Fill,.Hug,v.style(ts(14.0,DIM)))
+        inbox_tone_button(mut v,"selected",word(s,"Add selected ($n)","افزودن انتخاب‌ها ($n)"),n > 0 && !s.inbox.busy,RAISED,TEXT,.Resolve(false))
+        inbox_tone_button(mut v,"all",word(s,"Add all","افزودن همه"),!s.inbox.busy,TEAL,BG,.Resolve(true))
+    }
+}
+
+fn playing_header(mut v: ui.View<Msg>,s: State) {
+    let row = s.player.queue[s.player.index]
+    let incomplete = row.title.trim().is_empty() || row.artist.trim().is_empty() || row.album.trim().is_empty()
+    v.row("playing",ui.Box { w: .Fill,gap: 12.0,align: .Center,pad: ui.Insets.all(12.0),style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 16.0 }) }) { v =>
+        if s.player.art.is_none() { tile(mut v,row.id,s.player.playing,68.0) }
+        else { v.image("cover",ui.Size { w: 68.0,h: 68.0 },s.player.art) }
+        v.col("details",ui.Box { w: .Fill,gap: 4.0 }) { v =>
+            v.text_box("name",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(20.0,TEXT,FACE_BOLD)))
+            v.text_box("artist",lib_label(s,row.artist),.Fill,.Hug,v.style(ts(14.0,DIM)))
+            if incomplete {
+                v.text_box("missing",word(s,"Missing details. Use Edit to complete them.","اطلاعات ناقص است. با ویرایش آن را کامل کنید."),.Fill,.Hug,v.style(ts(13.0,GOLD)))
+            }
+        }
+        control(mut v,s,"list",.ListAdd,"\u{E710}",true,false,.PickCurrent)
+        if incomplete { lib_button(mut v,"edit",word(s,"Edit","ویرایش"),.EditCurrent) }
+        else { control(mut v,s,"edit",.EditCurrent,"\u{E70F}",true,false,.EditCurrent) }
+    }
+}
+
+fn flow_dialog(mut v: ui.View<Msg>,s: State) {
+    let pad = std.f32.max(18.0,(v.width()-680.0)*0.5)
+    let width = v.width()-pad*2.0-48.0
+    let heading = match s.flow.dialog {
+        .Queue => t(s,.Queue)
+        .Top => word(s,"My most played","محبوب‌ترین‌های من")
+        .Rediscover => word(s,"Yet to finish","هنوز تا آخر نشنیدی")
+        .Reset => word(s,"Reset music library?","کتابخانه بازنشانی شود؟")
+        _ => word(s,"Add to playlist","افزودن به پلی‌لیست")
+    }
+    v.col("behind",ui.Box { w: .Fill,h: .Fill,style: v.style(ui.Style { overlay: true,bg: .Some(ink(BG,0.78)) }) }) { v =>
+        v.button_box("dismiss",t(s,.CancelFile),.Fill,.Fill,v.style(ui.Style { font: ui.Font.sized(0.0,0),bg: .Some(ui.Color.clear()) }),.Dismiss)
+        v.key(.Escape,ui.Mods {},.Dismiss)
+    }
+    let compact = s.flow.dialog is .Reset || (s.flow.dialog is .Lists && s.lists.book.items.len() < 4)
+    let y = if compact { std.f32.max(24.0,(v.height()-420.0)*0.5) } else { 36.0f32 }
+    v.col("shade",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets.xy(pad,y),style: v.style(ui.Style { overlay: true,blocks_input: false,direction: s.lang.direction() }) }) { v =>
+        v.col("modal",ui.Box { w: .Fill,h: .Fill,gap: 14.0,pad: ui.Insets.all(24.0),style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 22.0 }) }) { v =>
+            v.row("title",ui.Box { w: .Fill,align: .Center }) { v =>
+                v.text_box("name",heading,.Fill,.Hug,v.style(tsf(24.0,TEXT,FACE_BOLD)))
+                control(mut v,s,"close",.CancelFile,"\u{E711}",!s.flow.reset_busy && !s.flow.saving,false,.Dismiss)
+            }
+            v.scroll("items",ui.Box { w: .Fill,h: .Fill,gap: 12.0 }) { v =>
+                if s.flow.dialog is .Top {
+                    ranked_rows(mut v,s,s.picks.top,true)
+                } else if s.flow.dialog is .Rediscover {
+                    ranked_rows(mut v,s,s.picks.unheard,false)
+                } else if s.flow.dialog is .Queue {
+                    if s.player.has { queue_rows(mut v,s) }
+                    else { para(mut v,s,"empty",s.lang.text(.QueueHelp),15.0,DIM,FACE,width) }
+                } else if s.flow.dialog is .Reset {
+                    para(mut v,s,"warning",if s.lang.rtl() { "آهنگ‌ها از کتابخانه حذف می‌شوند. پلی‌لیست‌ها، صف بررسی، سابقهٔ پخش و امکان بازگردانی تگ‌های قبلی هم پاک می‌شوند. این کار قابل بازگشت نیست." }
+                        else { "Remove all catalog entries, playlists, pending imports, listening history and tag restore history. This cannot be undone." },16.0,TEXT,FACE,width)
+                    v.text("safe",word(s,"Music files stay on disk.","فایل‌های موسیقی روی دیسک باقی می‌مانند."),v.style(ts(15.0,TEAL)))
+                    if s.flow.reset_error { v.text("failed",word(s,"Reset failed","بازنشانی ناموفق بود"),v.style(ts(14.0,RED))) }
+                    v.row("actions",ui.Box { w: .Fill,gap: 10.0 }) { v =>
+                        inbox_tone_button(mut v,"cancel",t(s,.CancelFile),!s.flow.reset_busy,RAISED,TEXT,.Dismiss)
+                        inbox_tone_button(mut v,"erase",word(s,"Reset library","بازنشانی کتابخانه"),s.can_reset(),RED_BG,RED,.ResetLibrary)
+                    }
+                } else {
+                    let l = s.lists
+                    v.text_box("song",lib_label(s,s.flow.track.title),.Fill,.Hug,v.style(tsf(17.0,TEAL,FACE_MEDIUM)))
+                    inbox_tone_button(mut v,"new",word(s,"+ New playlist","＋ پلی‌لیست جدید"),!l.busy,GOLD,BG,.NewWithTrack)
+                    if l.failed { v.text("err",t(s,.ListFailed),v.style(ts(14.0,RED))) }
+                    for i in 0u64..l.book.items.len() {
+                        let item = l.book.items[i]
+                        if !item.rule.is_empty() { continue }
+                        let saved = item.ids.contains(s.flow.track.id)
+                        v.row("list$i",ui.Box { w: .Fill,align: .Center,gap: 12.0,pad: ui.Insets.all(12.0),style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 12.0 }) }) { v =>
+                            if !saved && !l.busy { v.on_click(.SaveTo(i)) }
+                            tile(mut v,i+1,false,44.0)
+                            v.text_box("name",vt(s,item.name),.Fill,.Hug,v.style(ts(16.0,TEXT)))
+                            v.text("count",vt(s,track_count_text(s.lang,item.ids.len())),v.style(ts(13.0,DIM)))
+                            glyph(mut v,"state",if saved { "\u{E73E}" } else { "\u{E710}" },18.0,TEAL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn playlist_suggestions(mut v: ui.View<Msg>,s: State) {
+    let l = s.lists
+    if l.rows.len() > 5 || l.busy { return }
+    let shown = 0u64
+    for i in 0u64..s.picks.rows.len() {
+        let row = s.picks.rows[i].track
+        if l.book.items[l.index].ids.contains(row.id) { continue }
+        if shown == 0 { v.text("suggest",word(s,"Suggested for this playlist","پیشنهاد برای این فهرست"),v.style(tsf(15.0,TEAL,FACE_MEDIUM))) }
+        v.row("suggest$i",ui.Box { w: .Fill,gap: 10.0,align: .Center }) { v =>
+            tile(mut v,row.id,false,36.0)
+            v.text_box("song",vt(s,"${row.title} · ${row.artist}"),.Fill,.Hug,v.style(ts(14.0,TEXT)))
+            control(mut v,s,"add",.ListAdd,"\u{E710}",true,false,.Suggest(i))
+        }
+        shown += 1
+        if shown == 3 { break }
+    }
+}
+
+fn ranked_rows(mut v: ui.View<Msg>,s: State,rows: Vec<TrackRow>,top: bool) {
+    for i in 0u64..rows.len() {
+        let row = rows[i]
+        v.row("song$i",ui.Box { w: .Fill,gap: 12.0,align: .Center,pad: ui.Insets.all(10.0),
+            style: v.style(ui.Style { bg: .Some(ink(SIDE)),hover_bg: .Some(ink(HOVER)),radius: 12.0 }) }) { v =>
+            v.on_click(if top { .Top(i) } else { .Rediscover(i) })
+            v.text("rank",vt(s,"${i+1}"),v.style(ts(13.0,DIM)))
+            tile(mut v,row.id,s.player.is_current(row.id),40.0)
+            v.col("labels",ui.Box { w: .Fill,gap: 3.0 }) { v =>
+                v.text_box("name",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(15.0,TEXT,FACE_MEDIUM)))
+                v.text_box("artist",lib_label(s,row.artist),.Fill,.Hug,v.style(ts(13.0,DIM)))
+            }
+            glyph(mut v,"play","\u{E768}",16.0,TEAL)
+        }
+    }
+}
+
+fn favorites(mut v: ui.View<Msg>,s: State) {
+    if !s.picks.top.is_empty() {
+        v.row("top",ui.Box { w: .Fill,gap: 14.0,align: .Center,pad: ui.Insets.all(18.0),
+            style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x224141),to: ink(0x30294f),vertical: false }),radius: 18.0 }) }) { v =>
+            v.on_click(.HomeList(true))
+            glyph(mut v,"heart","\u{EB52}",32.0,TEAL)
+            v.col("names",ui.Box { w: .Fill,gap: 4.0 }) { v =>
+                v.text("heading",word(s,"My most played","محبوب‌ترین‌های من"),v.style(tsf(21.0,TEXT,FACE_BOLD)))
+                v.text_box("example",lib_label(s,s.picks.top[0].title),.Fill,.Hug,v.style(ts(14.0,DIM)))
+            }
+            v.text("count",vt(s,track_count_text(s.lang,s.picks.top.len())),v.style(ts(13.0,TEXT)))
+            control(mut v,s,"start",.PlayerPlay,"\u{E768}",true,true,.Top(0))
+        }
+    }
+    if !s.picks.unheard.is_empty() {
+        v.row("rediscover",ui.Box { w: .Fill,gap: 14.0,align: .Center,pad: ui.Insets.all(16.0),
+            style: v.style(ui.Style { bg: .Some(ink(CARD)),hover_bg: .Some(ink(HOVER)),radius: 18.0 }) }) { v =>
+            v.on_click(.HomeList(false))
+            glyph(mut v,"album","\u{E93C}",26.0,GOLD)
+            v.text_box("title",word(s,"Yet to finish","هنوز تا آخر نشنیدی"),.Fill,.Hug,v.style(tsf(18.0,TEXT,FACE_MEDIUM)))
+            v.text("count",vt(s,track_count_text(s.lang,s.picks.unheard.len())),v.style(ts(13.0,DIM)))
+            control(mut v,s,"play",.PlayerPlay,"\u{E768}",true,false,.Rediscover(0))
+        }
+    }
+    if !s.picks.albums.is_empty() {
+        v.text("album-title",word(s,"My top albums","محبوب‌ترین آلبوم‌های من"),v.style(tsf(20.0,TEXT,FACE_BOLD)))
+        v.row("albums-top",ui.Box { w: .Fill,gap: 10.0 }) { v =>
+            for i in 0u64..std.num.min(s.picks.albums.len(),3u64) {
+                let row = s.picks.albums[i]
+                v.col("album$i",ui.Box { w: .Fill,gap: 8.0,pad: ui.Insets.all(14.0),style: v.style(ui.Style { bg: .Some(ink(CARD)),hover_bg: .Some(ink(HOVER)),radius: 14.0 }) }) { v =>
+                    v.on_click(.Album(i))
+                    tile(mut v,row.id,false,64.0)
+                    v.text_box("name",lib_label(s,row.album),.Fill,.Hug,v.style(tsf(16.0,TEXT,FACE_MEDIUM)))
+                    v.text_box("artist",lib_label(s,row.artist),.Fill,.Hug,v.style(ts(13.0,DIM)))
+                }
+            }
+        }
+    }
+}

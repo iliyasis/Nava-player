@@ -7,6 +7,7 @@ struct Recent { ids: Vec<u64> = [] }
 pub struct PickRequest {
     pub req: u64
     pub seed: u64 = 0
+    pub started: Vec<u64> = []
     pub finished: Vec<u64> = []
     pub clear: bool = false
     pub visible: bool = true
@@ -22,23 +23,30 @@ pub struct Pick {
 }
 
 pub struct PickReply {
+    pub unheard: Vec<TrackRow> = []
     pub req: u64
     pub failed: bool = false
     pub count: u64 = 0
+    pub top: Vec<TrackRow> = []
+    pub albums: Vec<TrackRow> = []
     pub fresh: Vec<TrackRow> = []
     pub recent: Vec<TrackRow> = []
     pub rows: Vec<Pick> = []
 }
 
 pub struct Picks {
+    pub unheard: Vec<TrackRow> = []
     pub req: u64 = 1
     pub busy: bool = true
     pub failed: bool = false
     pub count: u64 = 0
+    pub top: Vec<TrackRow> = []
+    pub albums: Vec<TrackRow> = []
     pub fresh: Vec<TrackRow> = []
     pub recent: Vec<TrackRow> = []
     pub rows: Vec<Pick> = []
     pub last_ticket: u64 = 0
+    pub started: Vec<u64> = []
     pub finished: Vec<u64> = []
     pub clear: bool = false
 }
@@ -52,10 +60,11 @@ fn State.pick_request(mut s: State) -> PickRequest {
     PickRequest {
         req: s.picks.req,
         seed: if s.player.has { s.player.queue[s.player.index].id } else { 0 },
+        started: std.mem.replace(mut s.picks.started, []),
         finished: std.mem.replace(mut s.picks.finished, []),
         clear: std.mem.replace(mut s.picks.clear, false),
         // Auto-advance sends another refresh when the new file opens.
-        visible: s.page is .Home && !s.player.loading,
+        visible: (s.page is .Home || s.page is .Playlists) && !s.player.loading,
     }
 }
 
@@ -144,19 +153,44 @@ fn Catalog.recommend(mut c: Catalog, q: PickRequest) -> PickReply needs { std.sy
                 history = (try std.json.decode<Recent>(v.as_str() ?? return bad)).ok() ?? return bad
             }
         }
+        if q.clear { let _ = c.db.exec("DELETE FROM plays")? }
         for id in q.finished {
+            let _ = c.db.exec_params("INSERT INTO plays(track,times) VALUES(?,1) ON CONFLICT(track) DO UPDATE SET times=times+1",[bsqlite.OwnedVal.Int(id.to_i64())])?
             if history.ids.len() >= 20 { let _ = try history.ids.remove(0) }
             history.ids.push(id)
         }
         if q.clear || !q.finished.is_empty() {
             let _ = c.db.exec_params("INSERT OR REPLACE INTO meta(key,value) VALUES('recent.v1',?)", [bsqlite.OwnedVal.text(std.json.encode(history))])?
         }
-        let reply = PickReply { req: q.req, count: history.ids.len() }
+        let opened = Recent {}
+        if !q.clear {
+            let last = c.db.query("SELECT value FROM meta WHERE key='opened.v1'")?
+            if last.cell(0,0) is .Some(v) { opened = (try std.json.decode<Recent>(v.as_str() ?? return bad)).ok() ?? return bad }
+        }
+        for id in q.started {
+            for i in 0u64..opened.ids.len() {
+                if opened.ids[i] == id { let _ = try opened.ids.remove(i); break }
+            }
+            if opened.ids.len() >= 12 { let _ = try opened.ids.remove(0) }
+            opened.ids.push(id)
+        }
+        if q.clear || !q.started.is_empty() {
+            let _ = c.db.exec_params("INSERT OR REPLACE INTO meta(key,value) VALUES('opened.v1',?)",[bsqlite.OwnedVal.text(std.json.encode(opened))])?
+        }
+        let reply = PickReply { req: q.req, count: std.num.max(history.ids.len(),opened.ids.len()) }
         if !q.visible { return reply }
         let seed: Option<Tags> = .None
         reply.fresh = c.track_rows("SELECT id,path,title,artist,album_artist,album,genre,year,label,composer,format,folder,duration_ms FROM tracks ORDER BY id DESC LIMIT 6", [])?
-        for i in 0u64..history.ids.len() {
-            let id = history.ids[history.ids.len()-1-i]
+        reply.top = c.track_rows("SELECT t.id,t.path,t.title,t.artist,t.album_artist,t.album,t.genre,t.year,t.label,t.composer,t.format,t.folder,t.duration_ms FROM tracks t JOIN plays p ON p.track=t.id ORDER BY p.times DESC,t.id DESC LIMIT 50",[])?
+        let groups = c.db.query("SELECT t.album,t.album_artist AS who,SUM(p.times) AS hits,MIN(t.id) FROM tracks t JOIN plays p ON p.track=t.id WHERE t.album<>'' GROUP BY t.album,t.album_artist ORDER BY hits DESC,t.album LIMIT 6")?
+        for g in groups.rows {
+            let id = g.vals[3].as_i64() ?? continue
+            let found = track_page(mut c,"WHERE id = ?",[.Int(id)],0,1)?
+            if !found.rows.is_empty() { reply.albums.push(copy_track(found.rows[0])) }
+        }
+        if opened.ids.is_empty() { for id in history.ids { opened.ids.push(id) } }
+        for i in 0u64..opened.ids.len() {
+            let id = opened.ids[opened.ids.len()-1-i]
             let seen = false
             for row in reply.recent { if row.id == id { seen = true } }
             if !seen {
@@ -164,6 +198,9 @@ fn Catalog.recommend(mut c: Catalog, q: PickRequest) -> PickReply needs { std.sy
                 if !rows.is_empty() { reply.recent.push(copy_track(rows[0])) }
             }
             if reply.recent.len() == 6 { break }
+        }
+        if !reply.top.is_empty() {
+            reply.unheard = c.track_rows("SELECT t.id,t.path,t.title,t.artist,t.album_artist,t.album,t.genre,t.year,t.label,t.composer,t.format,t.folder,t.duration_ms FROM tracks t LEFT JOIN plays p ON p.track=t.id WHERE p.track IS NULL ORDER BY t.id LIMIT 30",[])?
         }
         let recent: Vec<Tags> = []
         let start = if history.ids.len() > 5 { history.ids.len() - 5 } else { 0u64 }

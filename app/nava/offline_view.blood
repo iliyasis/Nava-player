@@ -19,28 +19,15 @@ fn editor_dialog(mut v: ui.View<Msg>,s: State) {
 }
 
 fn row_actions(mut v: ui.View<Msg>,s: State,i: u64,id: u64) {
-    let l = s.lists
-    if s.player.has {
-        lib_button(mut v,"queue",word(s,"Queue +","صف +"),.Enqueue(i))
-    }
-    if l.index < l.book.items.len() && l.book.items[l.index].rule.is_empty() {
-        let included = l.book.items[l.index].ids.contains(id)
-        inbox_tone_button(mut v,"add",if included { "✓" } else { "+" },!included && !l.busy,RAISED,TEAL,.AddRow(i))
-    }
-    lib_button(mut v,"edit",word(s,"Edit","ویرایش"),.EditRow(i))
+    if s.player.has { control(mut v,s,"queue",.Queue,"\u{E8FD}",true,false,.Enqueue(i)) }
+    control(mut v,s,"save",.ListAdd,"\u{E710}",true,false,.PickList(i))
+    control(mut v,s,"edit",.EditCurrent,"\u{E70F}",true,false,.EditRow(i))
 }
 
 fn scan_controls(mut v: ui.View<Msg>,s: State,width: f32) {
     let x = s.scan
-    para(mut v,s,"local",if s.lang.rtl() { "پخش از محل فعلی، بدون کپی یا جابه‌جایی. جست‌وجوی سیستم در دیسک‌های داخلی انجام می‌شود." }
-        else { "Play files in place, without copying or moving them. System search covers fixed drives." },14.0,TEAL,FACE,width)
-    v.row("scan",ui.Box { w: .Fill,gap: 10.0 }) { v =>
-        if x.busy {
-            inbox_tone_button(mut v,"stop",word(s,"Stop scanning","توقف جست‌وجو"),!x.cancelled,RED_BG,RED,.StopScan)
-        } else {
-            inbox_tone_button(mut v,"add",word(s,"Add all from path","افزودن همه از مسیر"),!s.inbox.source.trim().is_empty(),GOLD,BG,.ScanLocal(false))
-            lib_button(mut v,"system",word(s,"Find music on this PC","یافتن آهنگ‌های سیستم"),.ScanLocal(true))
-        }
+    if x.busy {
+        inbox_tone_button(mut v,"stop",word(s,"Stop scanning","توقف جست‌وجو"),!x.cancelled,RED_BG,RED,.StopScan)
     }
     if x.seen {
         let status = if x.busy { word(s,"Scanning…","در حال جست‌وجو…") } else if x.cancelled { word(s,"Stopped","متوقف شد") } else { word(s,"Done","تمام شد") }
@@ -61,19 +48,35 @@ fn list_header(mut v: ui.View<Msg>,s: State,width: f32) {
         style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x30294f),to: ink(0x443353),vertical: false }),radius: 18.0 }) }) { v =>
         v.row("tools",ui.Box { w: .Fill,gap: 8.0 }) { v =>
             if !l.book.items.is_empty() {
-                inbox_tone_button(mut v,"new",if s.building { t(s,.CancelFile) } else { t(s,.ListCreate) },enabled,GOLD,BG,.Builder)
+                control(mut v,s,"new",if s.building { .CancelFile } else { .ListCreate },if s.building { "\u{E711}" } else { "\u{E710}" },enabled,false,.Builder)
             }
-            if !l.undo.is_empty() { lib_button(mut v,"undo",t(s,.ListUndo),.ListEdit(.Undo)) }
-            if !l.redo.is_empty() { lib_button(mut v,"redo",t(s,.ListRedo),.ListEdit(.Redo)) }
+            if !l.undo.is_empty() { control(mut v,s,"undo",.ListUndo,"\u{E7A7}",enabled,false,.ListEdit(.Undo)) }
+            if !l.redo.is_empty() { control(mut v,s,"redo",.ListRedo,"\u{E7A6}",enabled,false,.ListEdit(.Redo)) }
         }
         if s.building || l.book.items.is_empty() {
+            if s.flow.appending && l.index < l.book.items.len() {
+                let n = l.selected.len()
+                v.row("selection",ui.Box { w: .Fill,align: .Center,gap: 12.0 }) { v =>
+                    v.text_box("name",vt(s,l.book.items[l.index].name),.Fill,.Hug,v.style(tsf(22.0,TEXT,FACE_BOLD)))
+                    inbox_tone_button(mut v,"apply",word(s,"Add $n songs","افزودن $n آهنگ"),enabled && n > 0,TEAL,BG,.ListEdit(.Append))
+                }
+            } else if s.flow.renaming {
+                inbox_text_field(mut v,s,"name",.ListName,.Name,l.name)
+                let valid = enabled && !l.name.trim().is_empty()
+                for item in l.book.items { if item.name == l.name.trim() { valid = false } }
+                inbox_tone_button(mut v,"rename",t(s,.ListRename),valid,TEAL,BG,.ListEdit(.Rename))
+            } else {
+            v.row("heading",ui.Box { w: .Fill,align: .Center,gap: 14.0 }) { v =>
+                tile(mut v,l.book.items.len()+1,false,58.0)
+                v.text_box("title",word(s,"New playlist","پلی‌لیست جدید"),.Fill,.Hug,v.style(tsf(23.0,TEXT,FACE_BOLD)))
+            }
+            inbox_text_field(mut v,s,"name",.ListName,.Name,l.name)
             v.row("type",ui.Box { w: .Fill,gap: 8.0 }) { v =>
                 for smart in [false,true] {
                     let label = if smart { word(s,"Smart playlist","فهرست هوشمند") } else { word(s,"Choose tracks","انتخاب دستی") }
                     inbox_tone_button(mut v,label,label,true,if smart == s.smart { TEAL } else { SIDE },if smart == s.smart { BG } else { TEXT },.Smart(smart))
                 }
             }
-            inbox_text_field(mut v,s,"name",.ListName,.Name,l.name)
             if s.smart {
                 inbox_text_field(mut v,s,"rule",.ListRule,.Rule,l.rule)
                 v.row("examples",ui.Box { w: .Fill,gap: 8.0 }) { v =>
@@ -92,7 +95,7 @@ fn list_header(mut v: ui.View<Msg>,s: State,width: f32) {
             let valid = enabled && !duplicate && !l.name.trim().is_empty()
             v.row("save",ui.Box { w: .Fill,gap: 8.0 }) { v =>
                 inbox_tone_button(mut v,"create",t(s,.ListCreate),valid && (!s.smart || !l.rule.trim().is_empty()),GOLD,BG,.ListEdit(.Create))
-                if !l.book.items.is_empty() { inbox_tone_button(mut v,"rename",t(s,.ListRename),valid,SIDE,TEXT,.ListEdit(.Rename)) }
+            }
             }
             if s.choosing && !s.smart {
                 para(mut v,s,"help",if s.lang.rtl() { "برای پیدا کردن آهنگ از جست‌وجوی بالای صفحه استفاده کنید." } else { "Use the search field above to filter tracks." },14.0,TEXT,FACE,width-36.0)
@@ -102,6 +105,7 @@ fn list_header(mut v: ui.View<Msg>,s: State,width: f32) {
                 }
                 for entry in s.browse.rows {
                     if entry is .Track(row) {
+                        if s.flow.appending && l.index < l.book.items.len() && l.book.items[l.index].ids.contains(row.id) { continue }
                         let chosen = l.selected.contains(row.id)
                         v.row("select-${row.id}",ui.Box { w: .Fill,gap: 10.0,align: .Center,pad: ui.Insets.all(10.0),
                             style: v.style(ui.Style { bg: .Some(ink(if chosen { RAISED } else { SIDE })),hover_bg: .Some(ink(HOVER)),radius: 12.0 }) }) { v =>
@@ -117,10 +121,14 @@ fn list_header(mut v: ui.View<Msg>,s: State,width: f32) {
             let item = l.book.items[l.index]
             let ms = 0u64
             for row in l.rows { ms += row.duration_ms }
-            v.text_box("name",vt(s,item.name),.Fill,.Hug,v.style(tsf(24.0,TEXT,FACE_BOLD)))
+            v.row("summary",ui.Box { w: .Fill,gap: 14.0,align: .Center }) { v =>
+                tile(mut v,l.index+1,false,68.0)
+                v.text_box("name",vt(s,item.name),.Fill,.Hug,v.style(tsf(26.0,TEXT,FACE_BOLD)))
+                control(mut v,s,"rename",.ListRename,"\u{E70F}",enabled,false,.RenameList)
+            }
             v.row("play",ui.Box { w: .Fill,gap: 10.0,align: .Center }) { v =>
-                inbox_tone_button(mut v,"start",t(s,.PlayerPlay),enabled && !l.rows.is_empty(),TEAL,BG,.ListPlay(0))
-                if item.rule.is_empty() { lib_button(mut v,"choose",word(s,"Add tracks","افزودن آهنگ"),.BrowseFacet(.Tracks)) }
+                control(mut v,s,"start",.PlayerPlay,"\u{E768}",enabled && !l.rows.is_empty(),true,.ListPlay(0))
+                if item.rule.is_empty() { lib_button(mut v,"choose",word(s,"Add tracks","افزودن آهنگ"),.AddTracks) }
                 v.text("duration",vt(s,"${l.rows.len()}  ·  ${duration_text(ms)}"),v.style(ts(14.0,TEXT)))
             }
         }
@@ -128,13 +136,14 @@ fn list_header(mut v: ui.View<Msg>,s: State,width: f32) {
 }
 
 fn shelves(mut v: ui.View<Msg>,s: State) {
+    favorites(mut v,s)
     lib_button(mut v,"genres",word(s,"Explore genres","مرور سبک‌ها"),.BrowseFacet(.Genres))
     if !s.picks.recent.is_empty() { shelf(mut v,s,false,s.picks.recent) }
     if !s.picks.fresh.is_empty() { shelf(mut v,s,true,s.picks.fresh) }
 }
 
 fn shelf(mut v: ui.View<Msg>,s: State,fresh: bool,rows: Vec<TrackRow>) {
-    let label = if fresh { word(s,"Recently added","تازه‌های کتابخانه") } else { word(s,"Listen again","دوباره گوش بده") }
+    let label = if fresh { word(s,"Recently added","تازه‌های کتابخانه") } else { word(s,"Recently played","آخرین پخش‌ها") }
     v.col(label,ui.Box { w: .Fill,gap: 10.0 }) { v =>
         v.text("title",label,v.style(tsf(20.0,TEXT,FACE_BOLD)))
         let cols = if v.width() < 1080.0 { 2u64 } else { 3u64 }

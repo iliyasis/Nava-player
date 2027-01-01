@@ -9,8 +9,30 @@
 
 void *ui_win_hwnd_for_host(uint64_t host);
 
-// The picker returns a path only. The user still reviews and approves imports in Nava.
+// Drain the Windows selection one path at a time without a fixed batch size.
+static IShellItemArray *selection;
+static DWORD selected, total;
+static HRESULT picker_com;
+static int next_path(uint8_t *out, size_t capacity) {
+    if (!selection) return 0;
+    IShellItem *file = NULL;
+    PWSTR path = NULL;
+    int result = -1;
+    if (SUCCEEDED(IShellItemArray_GetItemAt(selection, selected++, &file)) &&
+        SUCCEEDED(IShellItem_GetDisplayName(file, SIGDN_FILESYSPATH, &path)))
+        result = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, (char *)out, (int)capacity, NULL, NULL) - 1;
+    CoTaskMemFree(path);
+    if (file) IShellItem_Release(file);
+    if (selected >= total || result <= 0) {
+        IShellItemArray_Release(selection);
+        selection = NULL;
+        if (SUCCEEDED(picker_com)) CoUninitialize();
+    }
+    return result;
+}
+
 int32_t nv_pick(uint64_t host, int32_t mode, uint8_t *out, size_t capacity) {
+    if (mode == 4) return next_path(out, capacity);
     HWND owner = ui_win_hwnd_for_host(host);
     if (!owner || !capacity) return -1;
     HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -29,12 +51,21 @@ int32_t nv_pick(uint64_t host, int32_t mode, uint8_t *out, size_t capacity) {
     if (FAILED(IFileOpenDialog_GetOptions(dlg,&options))) goto done;
     options |= FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT | FOS_PATHMUSTEXIST;
     if (mode == 1) {
-        options |= FOS_FILEMUSTEXIST;
+        options |= FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT;
         IFileOpenDialog_SetFileTypes(dlg,2,types);
     } else options |= FOS_PICKFOLDERS;
     if (FAILED(IFileOpenDialog_SetOptions(dlg,options))) goto done;
     HRESULT status = IFileOpenDialog_Show(dlg,owner);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) result = 0;
+    if (SUCCEEDED(status) && mode == 1) {
+        if (FAILED(IFileOpenDialog_GetResults(dlg, &selection))) goto done;
+        selected = 0;
+        total = 0;
+        IShellItemArray_GetCount(selection, &total);
+        picker_com = init;
+        IFileOpenDialog_Release(dlg);
+        return next_path(out, capacity);
+    }
     if (FAILED(status) || FAILED(IFileOpenDialog_GetResult(dlg,&item))) goto done;
     if (FAILED(IShellItem_GetDisplayName(item,SIGDN_FILESYSPATH,&path))) goto done;
     result = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, (char *)out, (int)capacity, NULL, NULL) - 1;
