@@ -21,7 +21,7 @@ test "a manual selection supersedes queued transition and position reports" {
 pub enum Repeat { Off, All, One }
 
 @derive(Copy, Eq)
-pub enum Panel { Queue, Equalizer, Lyrics, Visual, Metadata }
+pub enum Panel { Queue, Lyrics, Visual }
 
 pub struct TrackDetails {
     pub ticket: u64 = 0
@@ -40,15 +40,15 @@ fn read_sidecar(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError }
     std.text.from_utf8_lossy(data.into_vec())
 }
 
-fn embedded_art(tags: sound.Tags) -> Vec<u8> needs { Web } {
+fn embedded_art(tags: sound.Tags) -> Vec<u8> needs { LocalMedia } {
     if tags.cover is .Some(pic) {
         let pixels: Vec<u8> = Vec.filled(192 * 192 * 4,0)
-        if Web.thumbnail(pic.bytes,mut pixels) == 1 { return pixels }
+        if LocalMedia.thumbnail(pic.bytes,mut pixels) == 1 { return pixels }
     }
     []
 }
 
-fn track_details(load: PlayerLoad) -> TrackDetails needs { std.sys.Fs, Web } {
+fn track_details(load: PlayerLoad) -> TrackDetails needs { std.sys.Fs, LocalMedia } {
     let out = TrackDetails { ticket: load.ticket }
     let tags = sound.read_tags(load.path) ?? sound.Tags {}
     out.pixels = embedded_art(tags)
@@ -150,16 +150,7 @@ fn State.queue_edit(mut s: State, i: u64, remove: bool) {
     s.reprime()
 }
 
-fn PlayerState.adjust(mut p: PlayerState, band: u64, step: f64) {
-    if band > 10 { return }
-    let old = if band == 10 { p.curve.preamp } else { p.curve.bands[band] }
-    let next = std.f64.clamp(old + step,-12.0,12.0)
-    if band == 10 { p.curve.preamp = next } else { p.curve.bands[band] = next }
-    p.preset = ""
-    p.curve_seq += 1
-}
-
-test "repeat, shuffle, manual queue edits and EQ keep the current selection" {
+test "repeat, shuffle, manual queue edits keep the current selection" {
     let s = State {}
     for i in 1u64..12 { s.browse.rows.push(.Track(TrackRow { id: i, path: "$i.wav" })) }
     s.play_row(2)
@@ -177,28 +168,21 @@ test "repeat, shuffle, manual queue edits and EQ keep the current selection" {
     assert (s.player.following() ?? 99) == 0
     on(mut s,.Repeat,mut cmds)
     assert (s.player.following() ?? 99) == 9
-    on(mut s,.Preset(.Bass),mut cmds)
-    assert s.player.preset == "bass" && s.player.curve_seq == 1
-    on(mut s,.Band(0,50.0),mut cmds)
-    assert s.player.curve.bands[0] == 12.0 && s.player.preset.is_empty()
-    on(mut s,.Band(10,-50.0),mut cmds)
-    assert s.player.curve.preamp == -12.0
 }
 
-test "drop orders stage files one at a time for review only" {
+test "drop orders index the entire batch in place without moving files" {
     let s = State { drops: ["one.wav","folder"] }
     s.inbox.mode = .Move
     s.stage_drop()
     s.stage_drop()
-    assert s.inbox.stage_seq == 1 && s.inbox.stage_target.source == "one.wav" && s.page is .Inbox
-    s.hear(.Imported(ImportSummary {}))
-    s.stage_drop()
-    assert s.inbox.stage_seq == 2 && s.inbox.stage_target.source == "folder"
+    assert s.scan.start && s.scan.paths.len() == 2 && s.page is .Inbox
+    assert s.scan.paths[0] == "one.wav" && s.scan.paths[1] == "folder"
+    assert s.drops.is_empty() && s.inbox.stage_seq == 0
     assert s.inbox.mode is .Copy && s.inbox.approve_seq == 0
 }
 
 test "sidecar timestamps and stale details are handled locally" {
-    provide { std.sys.MemFs, Web } {
+    provide { std.sys.MemFs, LocalMedia } {
         std.sys.Fs.write_atomic("/track.lrc","[00:01.00]first\n[00:03.00]second")?
         let d = track_details(PlayerLoad { ticket: 4, path: "/track.wav" })
         assert d.lines.len() == 2 && d.lines[0].ms == 1000 && d.lines[1].ms == 3000

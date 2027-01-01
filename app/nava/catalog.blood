@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS imports (
 CREATE INDEX IF NOT EXISTS imports_status_idx ON imports(status, id);
 CREATE INDEX IF NOT EXISTS imports_source_idx ON imports(source_path);
 CREATE INDEX IF NOT EXISTS imports_hash_idx ON imports(content_hash);
+CREATE INDEX IF NOT EXISTS tracks_hash_idx ON tracks(content_hash);
 "#;
 
 /// Applies every schema step in order and records the current version. Existing v1 catalogs
@@ -1474,4 +1475,29 @@ test "a version 1 catalog migrates to version 2 and keeps its tracks and search"
         }
         let _ = std.sys.Fs.remove_tree(dir.clone()) ?? {}
     }
+}
+
+/// 0 inserted, 1 existing path or identical bytes. Never overwrite edited metadata.
+fn Catalog.index_local(mut c: Catalog, x: Extracted) -> u8 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let fields = x.fields
+    let dest = fields.source_path
+    let parent = fields.folder
+    let new_hash = x.content_hash
+    if catalog_has_path(mut c,dest)? { return 1 }
+    let found = c.db.query_params("SELECT id FROM tracks WHERE content_hash=? LIMIT 1",
+        [bsqlite.OwnedVal.blob(new_hash)])?
+    if !found.rows.is_empty() { return 1 }
+    let _ = c.db.exec_params(
+            "INSERT INTO tracks(path, title, artist, album_artist, album, genre, year, label, composer, format, folder, duration_ms, added_ms, content_hash) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000, ?)",
+            [
+                bsqlite.OwnedVal.text(dest.clone()), bsqlite.OwnedVal.text(fields.title),
+                bsqlite.OwnedVal.text(fields.artist), bsqlite.OwnedVal.text(fields.album_artist),
+                bsqlite.OwnedVal.text(fields.album), bsqlite.OwnedVal.text(fields.genre),
+                .Int(fields.year.to_i64()), bsqlite.OwnedVal.text(fields.label),
+                bsqlite.OwnedVal.text(fields.composer), bsqlite.OwnedVal.text(fields.format),
+                bsqlite.OwnedVal.text(parent.clone()), .Int(fields.duration_ms.to_i64()),
+                bsqlite.OwnedVal.blob(new_hash),
+            ],
+    )?
+    0
 }

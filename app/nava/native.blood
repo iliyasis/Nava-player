@@ -1,0 +1,7 @@
+namespace nava
+
+pub shareable extern service LocalMedia {
+    fn thumbnail(data: [u8], mut rgba: [u8]) -> i32 = "nv_thumbnail"
+    fn fixed_drive(i: u64) -> i32 = "nv_fixed_drive"
+    fn resident(path: [u8]) -> i32 = "nv_resident"
+}

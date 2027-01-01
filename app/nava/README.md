@@ -6,37 +6,21 @@ Nava is an offline-first music player for Windows, written in [Blood](https://bl
 
 Run `powershell -ExecutionPolicy Bypass -File app\nava\build.ps1 -Preview` from the repository root to build `out\Nava-Preview\Nava.exe` alongside the regular build. Pass `--home DIR` for a separate test library. The preview otherwise shares the usual Nava data directory.
 
-- **Add music** is the import inbox. Choose a file or folder in the Windows picker, paste a path, or drop files on the window. Select **Review tracks**, check the metadata and approve the copy or move. Cancelling the picker leaves the form unchanged.
+- In **Add music**, choose a file or folder or paste a path. Choose **Add all from path** for in-place playback. For a copy or move, choose **Review tracks** and approve each file.
 - Search from the top of any page. **Ctrl+F** opens Library search. Both `artist:Parisa genre:Jazz` and `هنرمند:پریسا سبک:جاز` are supported. Home shortcuts open the album and artist grids or playlists. Album previews use embedded square artwork from a representative local file. The grid displays a placeholder when a cover is unavailable.
 - **Play selection** queues the current recommendations. Drag the timeline to preview a time and release to seek. The speaker button mutes and restores volume. The queue button always opens the Queue tab.
-- In **Player → Equalizer**, drag the vertical faders to adjust individual bands or the preamp. Flat resets the curve. **Settings → Reduce motion** disables interface springs and decorative playback motion. The audio spectrum remains available on its own tab.
-- **Settings → Library diagnostics** shows database status. **Connect services** displays optional online configuration.
+- Choose **Settings → Reduce motion** to limit animations.
+- **Settings → Library diagnostics** shows database status.
 
 Home shows up to eight tracks and a reason for each. Clicking a suggestion replaces the queue with that one track. Library and search queue the current page; Playlists queues the entire list. Navigating away or editing the list preserves the queue.
 
-## Optional online tools
+## Offline library
 
-Online tools default to off. Enable them in Downloads or Settings. Nava saves that choice alongside the interface language. Enabling the tools makes no request. Searches send the entered terms to the selected provider. **Find online** fills the search field from the current track. During playback, the artist shortcut runs a Commons search only when clicked.
+Use **Add music → Add all from path** for a file or folder, or **Find music on this PC** to scan fixed drives. The worker skips hidden entries, dot files, the Windows directory at each drive root, reparse points, offline placeholders, empty files and files over 256 MiB. It checks audio extensions and reads tags where available. A supported extension does not guarantee playback. Files remain at their original paths. Stop keeps completed imports. Repeated paths and byte-identical copies are skipped. The separate review queue remains available for copy and move operations.
 
-Set any required environment variables before starting Nava. Keep tokens out of source control. These are optional:
+Home shows recently added tracks, distinct recently completed tracks, genre browsing and recommendations. Choose a track on a shelf to play from that position.
 
-| Provider | Setup and behavior |
-| --- | --- |
-| MusicBrainz | Search without credentials. In Inbox, click MusicBrainz to search using the selected artist and title. |
-| Spotify | Set `NAVA_SPOTIFY_CLIENT_ID` to your own app's client ID and register `http://127.0.0.1:8897/login` as its redirect URI. The first search opens Spotify's authorization page with PKCE. The local listener waits up to three minutes. Access and refresh tokens stay in memory until exit. An existing `NAVA_SPOTIFY_TOKEN` can also be used. Without either setting the button opens browser search. |
-| SoundCloud | Supply `NAVA_SOUNDCLOUD_TOKEN` as an OAuth access token for internal search, or use browser search. |
-| AcoustID | Set `NAVA_ACOUSTID_KEY` and `NAVA_FPCALC` (absolute path to a trusted `fpcalc.exe`). From Inbox, click AcoustID to generate a local fingerprint and submit it with duration. No audio file is uploaded. |
-| Wikimedia Commons | No credentials. Search audio in the CC-Zero category. Results must also have a CC0 license label, an audio MIME type and a direct WAV, FLAC or MP3 URL on the Commons upload host. |
-
-**Use in draft** applies the chosen title, artist and album to the same pending import. Review before saving or approving. **Cover** requests an in-app preview of a square JPEG or PNG (up to 4 MiB, 4096 pixels per side). Use the adjacent browser button for redirected images, including Cover Art Archive links. Online actions never embed artwork or change file tags. Spotify and SoundCloud searches provide metadata and links only.
-
-**Download CC0** starts one transfer and accepts up to ten waiting items. Progress is shown in percent or KiB. Retry repeats a failed request; Dismiss advances to the next item. A successful transfer is checked with the local decoder and kept in `<HOME>/Downloads/<content hash>/`. Click **Review** to stage it in Inbox. Closing Nava discards the session queue and result list; completed files can be staged again from that directory.
-
-`online.blood` runs on a worker, using WinHTTP with HTTPS, timeouts, redirects disabled, a 2 MiB response cap for metadata and a 64 MiB cap per audio file. It keeps eight successful search responses in memory for up to five minutes. Fingerprint results are excluded. There is no background search, automatic download or telemetry.
-
-`recommender.blood` stores the last 20 track IDs that reached playback end in `meta` under `recent.v1`. Clear listening history on Home resets that record. Suggestions still use the current selection after clearing. The library thread scans the catalog in batches of 256, excludes the selected track and scores artist, album within artist, composer and genre matches. The five latest history entries contribute with increasing weight, and recently played candidates receive a penalty. Higher track IDs win ties, including when there is no history or current selection. No network or audio analysis is involved.
-
-`playlists.blood` stores ordered, unique catalog IDs for manual lists and a local search query for smart lists. Enter a unique name and optionally a query such as `artist:parisa` when creating a list. Smart results refresh on opening the list. Manual lists accept the current player track and support moving tracks up and removing them. To rename a selected list, type its new name and click Rename.
+In **Playlists**, choose a unique name. For manual lists, click **Add tracks**, then select tracks in order across pages or search results and click **Create**. Use **+** in the library to append tracks to the selected manual list. Smart playlists use a local search rule such as `genre:jazz`. The playlist header shows the count and total known duration.
 
 The library thread resolves tracks before saving the playlist collection as a single JSON value under `playlists.v1` in the catalog's `meta` table. The window applies edits immediately, waits for acknowledgement before accepting another edit and rolls back failed saves. Undo/Redo keeps up to 50 edits in memory for the session. Large playlists are displayed 25 rows at a time; the complete selected list is held in memory.
 
@@ -52,7 +36,7 @@ The library thread owns the SQLite + FTS5 catalog, answers browse and search req
 - `catalog.blood`: schema version 2 (`tracks`, FTS5 index kept in step by triggers, `imports` review queue with content hashes and statuses), the on-disk gate (`probe`), a v1→v2 migration that keeps tracks and search, `Catalog.groups`/`Catalog.tracks`/`Catalog.browse` for the Library page (`browse` routes a non-empty query to a paged full-text search instead of facet rows), and the review operations: `stage_import` (idempotent by content hash), `inbox` (paged pending rows with duplicate detection), `edit_import`, `reject_import`, and `approve_import` (re-hash source, refuse changed/missing/untitled/duplicate files, pick a collision-free path, copy, insert track + update import atomically, and remove the source only for Move). Only the library thread owns a `Catalog`.
 - `state.blood`: everything the window shows, and pure changes to it: browse state including the current search text, inbox staging fields, paging, selected row and editable draft, one-shot action sequence numbers, notices and stable error codes.
 - `on.blood`: messages from the window (including `SearchQuery`/`ClearSearch`, `ImportSource`, `ImportDest`, `StageImport`, `InboxPrev`/`InboxNext`, `OpenImport`, `SetImportMode`, `ImportDraft`, `SaveImport`, `ApproveImport`, `RejectImport`) and the pure updates they make.
-- `draw.blood`: the window, drawn from `State` alone. Every label comes from `i18n`; paragraphs are wrapped in logical order and drawn as shaped, visual-order lines, and the root style mirrors the layout for Persian. The Library page draws the search bar (with Clear while searching), then either the search results card or the facet rail, breadcrumb/back header, group or track rows and pager; the Inbox page draws the staging card (source/destination fields, Stage button, counts), the review queue with confidence and duplicate indicators, and the bilingual RTL-safe metadata editor with Copy/Move, Save, Approve and Reject actions. Field placeholders are shaped for Persian.
+- `draw.blood`: the window, drawn from `State` alone. Labels support English and Persian; paragraphs are wrapped in logical order and drawn as shaped, visual-order lines, and the root style mirrors the layout for Persian. The Library page draws the search bar (with Clear while searching), then either the search results card or the facet rail, breadcrumb/back header, group or track rows and pager; the Inbox page draws the staging card (source/destination fields, Stage button, counts), the review queue with confidence and duplicate indicators, and the bilingual RTL-safe metadata editor with Copy/Move, Save, Approve and Reject actions. Field placeholders are shaped for Persian.
 - `i18n.blood`: the `Lang` and `Key` catalogues, English and Persian text, count phrases, and the pure locale-tag rules.
 - `visual.blood`: pure Blood shaping of Persian/Arabic letters into presentation forms and UAX #9 reordering through `ui.tokens`; it turns logical text into the visual order `ui` draws.
 - `locale.blood` + `win/locale.c`: the initial language from `NAVA_LANG`, `LC_ALL`, `LC_MESSAGES` or `LANG`, then the Windows UI language and user locale.
@@ -60,20 +44,20 @@ The library thread owns the SQLite + FTS5 catalog, answers browse and search req
 - `fonts/`: Vazirmatn Regular, Medium, SemiBold and Bold, under the SIL Open Font License 1.1 (`Vazirmatn-OFL.txt`).
 - `sound` (package): tag reader extended in this branch with genre, composer and label for ID3 (including TXXX keys), MP4, FLAC and WAV INFO.
 
-`main.blood` starts the library, player, online worker and spectrum thread alongside the window. `player.blood` owns the playback decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. The player buffers the next file on the same speaker and switches the displayed track when the speaker reaches its first frame. Slow opens or decoder delays can still interrupt playback.
+`main.blood` starts the library, player, discovery worker and spectrum thread alongside the window. `player.blood` owns the playback decoder and speaker, consumes `ToPlayer` orders and reports heard positions, completion and failures through `News`. Each load has a ticket so late messages cannot advance a newer queue. The player buffers the next file on the same speaker and switches the displayed track when the speaker reaches its first frame. Slow opens or decoder delays can still interrupt playback.
 
 ### Player controls
 
 - On Home and Player, Space toggles playback and Left/Right seek five seconds. Ctrl+Space toggles playback and Ctrl+Left/Right select the previous/next track. Windows media commands are handled when delivered to the window.
 - Shuffle changes the upcoming order. Toggle again to restore the original order. Moving or removing a row commits the current order and disables shuffle. Changing modes or editing the queue reloads the track at its last reported position and can briefly interrupt audio.
-- Equalizer offers 12 presets, ten bands and preamp controls. A normal exit saves volume, EQ, shuffle and repeat. The queue lasts for this session.
-- Lyrics uses embedded timestamps or a matching UTF-8 `.lrc` file up to 512 KiB. Click a timed line to seek. Square embedded JPEG/PNG artwork uses the same limits as online previews.
+- Volume, shuffle and repeat persist across normal exits. The queue lasts for this session.
+- Lyrics uses embedded timestamps or a matching UTF-8 `.lrc` file up to 512 KiB. Click a timed line to seek. Square embedded JPEG/PNG artwork is decoded locally.
 - Spectrum opens a Direct3D stage on the visualizer thread during playback. A stereo waveform and 32 bands follow the decoded audio. On Direct3D initialization or rendering errors the worker falls back to CPU spectrum bars. Leaving the panel or pausing releases the stage.
-- Drop files or folders into the window to stage them sequentially in Copy mode. Review each import before approval. This does not edit tags in the source files.
+- Drop files or folders into the window to index them in place. This does not edit tags in the source files.
 
 ### Editing metadata
 
-Start a library track and open **Player → Details**. The editor stays on that file if playback advances. **Load playing track** discards the draft and loads the current track. **Save edits** updates title, artist and album in the catalog and search index. Undo/Redo switches between the last two saved versions until you reload the editor or exit.
+Click **Edit** beside a library track or **Edit track** in Player. The in-app dialog stays on that track if playback advances. Save updates the catalog. Closing discards unsaved changes.
 
 For imported FLAC files, **Write tags to FLAC** and **Restore previous file tags** each require a second confirmation. Save catalog edits first. These operations change only the file, preserving the catalog values. Repeated title, artist and album fields are replaced by one value per field. Other Vorbis comments, pictures and encoded frames are preserved. Each write stores the previous comment block in the local catalog. Restore checks the whole-file hash and can step back through earlier writes across restarts.
 
@@ -94,7 +78,6 @@ The MSI installs under `%LOCALAPPDATA%\Programs\Nava` with a Start menu shortcut
 3. **Approve**: choose Copy (default) or Move and approve. The library thread re-hashes the source (refusing a changed or missing file), requires a title and destination, refuses files already filed or staged with the same bytes, chooses a collision-free name (`Title (2).ext` and onward), copies the file, inserts the track and updates the import atomically, then deletes the source only for Move.
 4. **Reject**: marks the row rejected and leaves the source file untouched.
 
-Drag-and-drop of files onto the window is not wired yet: the current `ui`/`ui.app` surface has no file-drop event to hook. Until it does, staging is through the Inbox path fields and the CLI. Tag write-back (updating source tags with review edits and keeping revert history) is also planned, not implemented in this branch.
 
 ## Local search
 

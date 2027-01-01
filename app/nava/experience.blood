@@ -24,7 +24,7 @@ fn nav_item(mut v: ui.View<Msg>, s: State, key: str, target: Page, code: str) {
     }) { v =>
         v.on_click(.Go(target))
         glyph(mut v,"icon",code,18.0,if active { GOLD } else { DIM })
-        let label = if target == .Downloads { Key.BrowseOnline } else { target.key() }
+        let label = target.key()
         v.text("name",t(s,label),v.style(tsf(15.0,if active { TEXT } else { DIM },if active { FACE_SEMIBOLD } else { FACE })))
     }
 }
@@ -58,7 +58,6 @@ fn sidebar(mut v: ui.View<Msg>,s: State,width: f32) {
         nav_item(mut v,s,"player",.Player,"\u{E9D9}")
         v.rect("divider",ui.Box { w: .Fill,h: fixed(1.0),style: v.style(ui.Style { bg: .Some(ink(LINE,0.7)) }) })
         nav_item(mut v,s,"import",.Inbox,"\u{E8F4}")
-        nav_item(mut v,s,"web",.Downloads,"\u{E774}")
         v.col("grow",ui.Box { h: .Fill }) { v => v.space() }
         nav_item(mut v,s,"settings",.Settings,"\u{E713}")
     }
@@ -99,7 +98,7 @@ fn control(mut v: ui.View<Msg>,s: State,key: str,label: Key,code: str,enabled: b
 /// Keep the motion keys alive when a page leaves, so returning starts a fresh entrance.
 fn arrival(mut v: ui.View<Msg>,s: State) -> f32 {
     let progress = 1.0f32
-    for (page,id) in [(Page.Home,"home"),(.Library,"library"),(.Player,"player"),(.Playlists,"lists"),(.Inbox,"import"),(.Downloads,"web"),(.Settings,"prefs")] {
+    for (page,id) in [(Page.Home,"home"),(.Library,"library"),(.Player,"player"),(.Playlists,"lists"),(.Inbox,"import"),(.Settings,"prefs")] {
         let value = glide(mut v,s,"show-$id",if s.page == page { 1.0 } else { 0.0 })
         if s.page == page { progress = value }
     }

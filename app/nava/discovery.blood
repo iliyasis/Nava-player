@@ -1,0 +1,101 @@
+namespace nava
+
+pub struct Scan {
+    pub busy: bool = false
+    pub start: bool = false
+    pub seen: bool = false
+    pub cancel: bool = false
+    pub cancelled: bool = false
+    pub paths: Vec<str> = []
+    pub added: u64 = 0
+    pub skipped: u64 = 0
+    pub errors: u64 = 0
+}
+
+test "indexing a batch preserves paths, metadata and byte identity" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        for i in 0u64..128 {
+            let x = Extracted { fields: ImportFields { source_path: "/songs/$i.wav", title: "Test $i", artist: "Nava" }, content_hash: hash_bytes([i.to_u8()]) }
+            assert c.index_local(x)? == 0
+        }
+        assert c.index_local(Extracted { fields: ImportFields { source_path: "/songs/0.wav",title: "Changed" },content_hash: hash_bytes([200]) })? == 1
+        assert c.index_local(Extracted { fields: ImportFields { source_path: "/copy.wav" },content_hash: hash_bytes([0]) })? == 1
+        assert c.track_count()? == 128
+        assert c.search("Changed",10)?.is_empty()
+    }
+}
+
+test "track actions do not start playback and scans report partial results" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    s.browse.rows = [.Track(TrackRow { id: 8, title: "Eight" })]
+    on(mut s,.EditRow(0),mut cmds)
+    assert s.editing && s.editor.base.id == 8 && !s.player.has
+    on(mut s,.CloseEdit,mut cmds)
+    s.lists.ready = true
+    s.lists.book.items.push(Playlist { name: "Mix",rule: "" })
+    on(mut s,.AddRow(0),mut cmds)
+    assert !s.editing && !s.player.has && s.lists.book.items[0].ids.contains(8)
+    on(mut s,.ScanLocal(true),mut cmds)
+    s.hear(.Indexed(0))
+    s.hear(.Indexed(1))
+    on(mut s,.StopScan,mut cmds)
+    s.hear(.ScanEnd(2,true))
+    assert !s.scan.busy && s.scan.cancelled && s.scan.added == 1 && s.scan.skipped == 1 && s.scan.errors == 2
+}
+
+fn scan_file(path: str) -> Option<Extracted> needs { std.sys.Fs, LocalMedia } {
+    if LocalMedia.resident(std.bytes.of_str(path)) == 0 { return .None }
+    let fd = (try std.sys.Fs.open(path,std.sys.OpenHow.Read)).ok() ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd) ?? 0u64
+    if size == 0 || size > 268435456 { return .None }
+    inspect_file(path,"")
+}
+
+fn discover(jobs: std.sync.Channel<Option<Vec<str>>>, orders: std.sync.Channel<ToLibrary>, stop: std.sync.Channel<bool>) needs { std.sys.Fs, LocalMedia } {
+    loop {
+        let job = (try jobs.recv()).ok() ?? return
+        let .Some(paths) = job else { return }
+        let dirs: Vec<str> = []
+        let errors = 0u64
+        if paths.is_empty() {
+            let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            for i in 0u64..26 {
+                if LocalMedia.fixed_drive(i) == 1 { dirs.push("${letters[i..i+1]}:/") }
+            }
+        } else {
+            for path in paths {
+                if stop.len() > 0 { break }
+                if is_audio_name(path) {
+                    if scan_file(path) is .Some(x) { let _ = orders.try_send(.Index(move x)) }
+                    else { errors += 1 }
+                } else { dirs.push(path.clone()) }
+            }
+        }
+        while !dirs.is_empty() && stop.len() == 0 {
+            let dir = dirs[dirs.len()-1].clone()
+            let _ = try dirs.remove(dirs.len()-1)
+            if LocalMedia.resident(std.bytes.of_str(dir)) == 0 { errors += 1; continue }
+            let entries = try { std.sys.Fs.list(dir)? } catch { _ => { errors += 1; continue } }
+            for e in entries {
+                if stop.len() > 0 { break }
+                if e.hidden || e.name.starts_with(".") { continue }
+                let file = std.path.join(dir,e.name)
+                if e.kind is .Dir {
+                    if paths.is_empty() && dir.len() == 3 && std.text.lower(e.name) == "windows" { continue }
+                    dirs.push(file)
+                } else if e.kind is .File && is_audio_name(e.name) {
+                    if scan_file(file) is .Some(x) {
+                        if stop.len() == 0 { let _ = orders.try_send(.Index(move x)) }
+                    } else { errors += 1 }
+                }
+            }
+        }
+        let flags: Vec<bool> = []
+        let _ = stop.drain(mut flags)
+        let _ = orders.try_send(.ScanEnd(errors,!flags.is_empty()))
+    }
+}

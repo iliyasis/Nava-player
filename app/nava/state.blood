@@ -10,7 +10,6 @@ pub enum Page {
     Library
     Playlists
     Inbox
-    Downloads
     Settings
 }
 
@@ -133,9 +132,6 @@ pub struct PlayerState {
     pub shuffle: bool = false
     pub original: Vec<TrackRow> = []
     pub revision: u64 = 0
-    pub curve: sound.Curve = sound.Curve { preamp: 0.0, bands: [0.0; 10] }
-    pub curve_seq: u64 = 0
-    pub preset: str = "flat"
     pub details: TrackDetails = TrackDetails {}
     pub art: ui.ImageId = ui.ImageId.none()
     pub levels: Vec<f32> = []
@@ -169,10 +165,14 @@ pub struct PlayerState {
 
 /// The window's whole state. No database handle, no channel, no lock: those belong to the loop.
 pub struct State {
+    pub editing: bool = false
+    pub scan: Scan = Scan {}
+    pub smart: bool = false
+    pub building: bool = false
+    pub choosing: bool = false
     pub calm: bool = false
     pub picker: u8 = 0
     pub diagnostics: bool = false
-    pub setup: bool = false
     pub deleting_list: bool = false
     pub previous_volume: f32 = 0.35
     pub preview_seek: Option<f32> = .None
@@ -186,7 +186,6 @@ pub struct State {
     pub player: PlayerState = PlayerState {}
     pub lists: Lists = Lists {}
     pub picks: Picks = Picks {}
-    pub online: Online = Online {}
 }
 
 pub fn Page.key(p: Page) -> Key {
@@ -196,7 +195,6 @@ pub fn Page.key(p: Page) -> Key {
         .Library => .PageLibrary
         .Playlists => .PagePlaylists
         .Inbox => .PageInbox
-        .Downloads => .PageDownloads
         .Settings => .PageSettings
     }
 }
@@ -208,7 +206,6 @@ pub fn Page.note_key(p: Page) -> Key {
         .Library => .NoteLibrary
         .Playlists => .NotePlaylists
         .Inbox => .NoteInbox
-        .Downloads => .NoteDownloads
         .Settings => .NoteSettings
     }
 }
@@ -417,15 +414,14 @@ pub fn State.stage_import(mut s: State) {
     s.inbox.staging = true
 }
 
-/// A drop stages candidates for review. It never accepts a pending Move choice.
+/// A drop adds a whole batch in place. It never accepts a pending Move choice.
 fn State.stage_drop(mut s: State) {
-    if s.inbox.staging { return }
-    let path = (try s.drops.remove(0)).ok() ?? return
-    s.inbox.source = path
+    if s.inbox.staging || s.scan.busy || s.drops.is_empty() { return }
+    s.inbox.source = if s.drops.len() == 1 { s.drops[0].clone() } else { "" }
     s.inbox.dest = ""
     s.inbox.mode = .Copy
     if s.page != .Inbox { s.go(.Inbox) }
-    s.stage_import()
+    s.scan = Scan { start: true, busy: true, seen: true, paths: std.mem.replace(mut s.drops,[]) }
 }
 
 /// Queues saving the selected draft.
@@ -605,13 +601,29 @@ pub fn State.set_volume(mut s: State, raw: f32) {
 /// Takes in news from another thread. Pure.
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
-        .Lists(reply) => s.lists.receive(move reply)
-        .Online(result) => s.online.finish(move result)
-        .Transfer { received, total } => {
-            s.online.received = received
-            s.online.total = total
+        .Lists(reply) => {
+            let saved = reply.req == s.lists.req && !reply.failed && !s.lists.name.is_empty()
+            s.lists.receive(move reply)
+            if saved && s.lists.name.is_empty() { s.building = false; s.smart = false; s.choosing = false }
+        }
+        .Indexed(code) => {
+            if code == 0 { s.scan.added += 1 }
+            else if code == 1 { s.scan.skipped += 1 }
+            else { s.scan.errors += 1 }
+        }
+        .ScanEnd(errors,cancelled) => {
+            s.scan.busy = false
+            s.scan.cancelled = cancelled
+            s.scan.errors += errors
+            s.reload_browse()
+            s.picks.refresh()
+            if s.lists.ready && !s.lists.busy { s.lists.refresh() }
         }
         .Picks(reply) => {
+            if reply.req == s.picks.req {
+                s.picks.fresh = reply.fresh
+                s.picks.recent = reply.recent
+            }
             if reply.req != s.picks.req { return }
             s.picks.busy = false
             s.picks.failed = reply.failed
@@ -860,7 +872,7 @@ test "catalog news marks the gate checked and keeps every field" {
 }
 
 test "every page has a title key and a note key" {
-    for p in [Page.Home, Page.Library, Page.Playlists, Page.Inbox, Page.Downloads, Page.Settings] {
+    for p in [Page.Home, Page.Library, Page.Playlists, Page.Inbox, Page.Settings] {
         assert !Lang.En.text(p.key()).is_empty()
         assert !Lang.Fa.text(p.key()).is_empty()
         assert !Lang.En.text(p.note_key()).is_empty()

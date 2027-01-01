@@ -7,22 +7,16 @@ namespace nava
 pub struct Saved {
     pub calm: bool = false
     pub lang: str = ""
-    pub online: bool = false
     pub volume: f32 = 0.35
     pub shuffle: bool = false
     pub repeat_mode: str = ""
-    pub preset: str = "flat"
-    pub gains: Vec<f64> = []
 }
 
 fn State.preferences(s: State) -> Saved {
     let p = s.player
-    let gains: Vec<f64> = []
-    for db in p.curve.bands { gains.push(db) }
-    gains.push(p.curve.preamp)
     let mode = match p.repeat { .Off => "", .All => "all", .One => "one" }
-    Saved { lang: s.lang.code().clone(), online: s.online.enabled, volume: p.volume, calm: s.calm,
-        shuffle: p.shuffle, repeat_mode: mode, preset: p.preset.clone(), gains }
+    Saved { lang: s.lang.code().clone(), volume: p.volume, calm: s.calm,
+        shuffle: p.shuffle, repeat_mode: mode }
 }
 
 fn State.restore_audio(mut s: State, saved: Saved) {
@@ -30,24 +24,15 @@ fn State.restore_audio(mut s: State, saved: Saved) {
     s.set_volume(saved.volume)
     s.player.shuffle = saved.shuffle
     s.player.repeat = match saved.repeat_mode { "one" => .One, "all" => .All, _ => .Off }
-    if sound.Preset.named(saved.preset) is .Some(p) {
-        s.player.preset = p.name()
-        s.player.curve = p.curve()
-        s.player.curve_seq += 1
-    } else if saved.gains.len() == 11 {
-        for i in 0u64..11 { s.player.adjust(i,saved.gains[i]) }
-    }
 }
 
-test "audio preferences migrate and round trip custom gains without restoring playback" {
+test "audio preferences migrate and round trip volume without restoring playback" {
     provide { std.sys.MemFs } {
         save_saved("/prefs",Saved {})
         std.sys.Fs.write_atomic(settings_path("/prefs"),"{\"lang\":\"fa\",\"online\":true}")?
         let old = load_saved("/prefs")
-        assert old.online && old.lang == "fa" && old.volume == 0.35
+        assert old.lang == "fa" && old.volume == 0.35
         let s = State {}
-        s.player.adjust(4,-6.0)
-        s.player.adjust(10,2.0)
         s.player.repeat = .One
         s.player.shuffle = true
         s.set_volume(0.7)
@@ -55,7 +40,7 @@ test "audio preferences migrate and round trip custom gains without restoring pl
         let restored = State {}
         restored.restore_audio(load_saved("/prefs"))
         assert restored.player.volume == 0.7 && restored.player.shuffle && restored.player.repeat is .One
-        assert restored.player.curve == s.player.curve && !restored.player.playing
+        assert !restored.player.playing
     }
 }
 

@@ -1,0 +1,160 @@
+namespace nava
+
+fn word(s: State,en: str,fa: str) -> str { vt(s,if s.lang.rtl() { fa } else { en }) }
+
+fn editor_dialog(mut v: ui.View<Msg>,s: State) {
+    let pad = if v.width() > 800.0 { (v.width()-720.0)*0.5 } else { 20.0f32 }
+    let inner = v.width()-pad*2.0-48.0
+    v.col("dialog",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets.xy(pad,32.0),
+        style: v.style(ui.Style { bg: .Some(ink(BG)),direction: s.lang.direction() }) }) { v =>
+        v.scroll("editor",ui.Box { w: .Fill,h: .Fill,gap: 16.0,pad: ui.Insets.all(24.0),
+            style: v.style(ui.Style { bg: .Some(ink(CARD)),radius: 22.0 }) }) { v =>
+            v.row("top",ui.Box { w: .Fill,align: .Center }) { v =>
+                v.text_box("title",word(s,"Edit track","ویرایش آهنگ"),.Fill,.Hug,v.style(tsf(24.0,TEXT,FACE_BOLD)))
+                inbox_tone_button(mut v,"close",word(s,"Close","بستن"),!s.editor.busy,RAISED,TEXT,.CloseEdit)
+            }
+            edit_form(mut v,s,inner)
+        }
+    }
+}
+
+fn row_actions(mut v: ui.View<Msg>,s: State,i: u64,id: u64) {
+    let l = s.lists
+    if s.player.has {
+        lib_button(mut v,"queue",word(s,"Queue +","صف +"),.Enqueue(i))
+    }
+    if l.index < l.book.items.len() && l.book.items[l.index].rule.is_empty() {
+        let included = l.book.items[l.index].ids.contains(id)
+        inbox_tone_button(mut v,"add",if included { "✓" } else { "+" },!included && !l.busy,RAISED,TEAL,.AddRow(i))
+    }
+    lib_button(mut v,"edit",word(s,"Edit","ویرایش"),.EditRow(i))
+}
+
+fn scan_controls(mut v: ui.View<Msg>,s: State,width: f32) {
+    let x = s.scan
+    para(mut v,s,"local",if s.lang.rtl() { "پخش از محل فعلی، بدون کپی یا جابه‌جایی. جست‌وجوی سیستم در دیسک‌های داخلی انجام می‌شود." }
+        else { "Play files in place, without copying or moving them. System search covers fixed drives." },14.0,TEAL,FACE,width)
+    v.row("scan",ui.Box { w: .Fill,gap: 10.0 }) { v =>
+        if x.busy {
+            inbox_tone_button(mut v,"stop",word(s,"Stop scanning","توقف جست‌وجو"),!x.cancelled,RED_BG,RED,.StopScan)
+        } else {
+            inbox_tone_button(mut v,"add",word(s,"Add all from path","افزودن همه از مسیر"),!s.inbox.source.trim().is_empty(),GOLD,BG,.ScanLocal(false))
+            lib_button(mut v,"system",word(s,"Find music on this PC","یافتن آهنگ‌های سیستم"),.ScanLocal(true))
+        }
+    }
+    if x.seen {
+        let status = if x.busy { word(s,"Scanning…","در حال جست‌وجو…") } else if x.cancelled { word(s,"Stopped","متوقف شد") } else { word(s,"Done","تمام شد") }
+        v.text("status",status,v.style(ts(14.0,GOLD)))
+        v.text("counts",word(s,"${x.added} added · ${x.skipped} duplicates · ${x.errors} errors",
+            "${x.added} افزوده · ${x.skipped} تکراری · ${x.errors} خطا"),v.style(ts(14.0,TEXT)))
+        if x.errors > 0 {
+            para(mut v,s,"limits",if s.lang.rtl() { "مسیرهای غیرقابل‌دسترسی، فایل‌های ابری، خالی یا بزرگ‌تر از ۲۵۶ مگابایت رد می‌شوند." }
+                else { "Inaccessible paths, cloud placeholders, empty files and files over 256 MiB are skipped." },13.0,DIM,FACE,width)
+        }
+    }
+}
+
+fn list_header(mut v: ui.View<Msg>,s: State,width: f32) {
+    let l = s.lists
+    let enabled = l.ready && !l.busy
+    v.col("builder",ui.Box { w: .Fill,gap: 12.0,pad: ui.Insets.all(18.0),
+        style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x30294f),to: ink(0x443353),vertical: false }),radius: 18.0 }) }) { v =>
+        v.row("tools",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+            if !l.book.items.is_empty() {
+                inbox_tone_button(mut v,"new",if s.building { t(s,.CancelFile) } else { t(s,.ListCreate) },enabled,GOLD,BG,.Builder)
+            }
+            if !l.undo.is_empty() { lib_button(mut v,"undo",t(s,.ListUndo),.ListEdit(.Undo)) }
+            if !l.redo.is_empty() { lib_button(mut v,"redo",t(s,.ListRedo),.ListEdit(.Redo)) }
+        }
+        if s.building || l.book.items.is_empty() {
+            v.row("type",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+                for smart in [false,true] {
+                    let label = if smart { word(s,"Smart playlist","فهرست هوشمند") } else { word(s,"Choose tracks","انتخاب دستی") }
+                    inbox_tone_button(mut v,label,label,true,if smart == s.smart { TEAL } else { SIDE },if smart == s.smart { BG } else { TEXT },.Smart(smart))
+                }
+            }
+            inbox_text_field(mut v,s,"name",.ListName,.Name,l.name)
+            if s.smart {
+                inbox_text_field(mut v,s,"rule",.ListRule,.Rule,l.rule)
+                v.row("examples",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+                    for rule in ["genre:jazz","genre:rock","genre:pop"] { lib_button(mut v,rule,rule,.ListRule(rule.clone())) }
+                }
+            } else {
+                let n = l.selected.len()
+                v.row("selection",ui.Box { w: .Fill,gap: 12.0,align: .Center }) { v =>
+                    lib_button(mut v,"choose",if s.choosing { word(s,"Done","تمام") } else { word(s,"Add tracks","افزودن آهنگ") },.ChooseTracks)
+                    v.text("count",word(s,"$n selected","$n انتخاب شده"),v.style(ts(14.0,TEAL)))
+                }
+            }
+            let duplicate = false
+            for item in l.book.items { if item.name == l.name.trim() { duplicate = true } }
+            if duplicate { v.text("duplicate",word(s,"Name already in use","این نام قبلاً استفاده شده"),v.style(ts(14.0,GOLD))) }
+            let valid = enabled && !duplicate && !l.name.trim().is_empty()
+            v.row("save",ui.Box { w: .Fill,gap: 8.0 }) { v =>
+                inbox_tone_button(mut v,"create",t(s,.ListCreate),valid && (!s.smart || !l.rule.trim().is_empty()),GOLD,BG,.ListEdit(.Create))
+                if !l.book.items.is_empty() { inbox_tone_button(mut v,"rename",t(s,.ListRename),valid,SIDE,TEXT,.ListEdit(.Rename)) }
+            }
+            if s.choosing && !s.smart {
+                para(mut v,s,"help",if s.lang.rtl() { "برای پیدا کردن آهنگ از جست‌وجوی بالای صفحه استفاده کنید." } else { "Use the search field above to filter tracks." },14.0,TEXT,FACE,width-36.0)
+                v.row("pages",ui.Box { w: .Fill,gap: 10.0 }) { v =>
+                    if s.browse.offset > 0 { lib_button(mut v,"prev",t(s,.LibPrev),.BrowsePrev) }
+                    if s.browse.offset+s.browse.limit < s.browse.total { lib_button(mut v,"next",t(s,.LibNext),.BrowseNext) }
+                }
+                for entry in s.browse.rows {
+                    if entry is .Track(row) {
+                        let chosen = l.selected.contains(row.id)
+                        v.row("select-${row.id}",ui.Box { w: .Fill,gap: 10.0,align: .Center,pad: ui.Insets.all(10.0),
+                            style: v.style(ui.Style { bg: .Some(ink(if chosen { RAISED } else { SIDE })),hover_bg: .Some(ink(HOVER)),radius: 12.0 }) }) { v =>
+                            v.on_click(.ChooseRow(row.id))
+                            tile(mut v,row.id,false,32.0)
+                            v.text_box("track",vt(s,"${row.title} · ${row.artist}"),.Fill,.Hug,v.style(ts(14.0,TEXT)))
+                            v.text("state",if chosen { "✓" } else { "+" },v.style(ts(19.0,TEAL)))
+                        }
+                    }
+                }
+            }
+        } else if l.index < l.book.items.len() {
+            let item = l.book.items[l.index]
+            let ms = 0u64
+            for row in l.rows { ms += row.duration_ms }
+            v.text_box("name",vt(s,item.name),.Fill,.Hug,v.style(tsf(24.0,TEXT,FACE_BOLD)))
+            v.row("play",ui.Box { w: .Fill,gap: 10.0,align: .Center }) { v =>
+                inbox_tone_button(mut v,"start",t(s,.PlayerPlay),enabled && !l.rows.is_empty(),TEAL,BG,.ListPlay(0))
+                if item.rule.is_empty() { lib_button(mut v,"choose",word(s,"Add tracks","افزودن آهنگ"),.BrowseFacet(.Tracks)) }
+                v.text("duration",vt(s,"${l.rows.len()}  ·  ${duration_text(ms)}"),v.style(ts(14.0,TEXT)))
+            }
+        }
+    }
+}
+
+fn shelves(mut v: ui.View<Msg>,s: State) {
+    lib_button(mut v,"genres",word(s,"Explore genres","مرور سبک‌ها"),.BrowseFacet(.Genres))
+    if !s.picks.recent.is_empty() { shelf(mut v,s,false,s.picks.recent) }
+    if !s.picks.fresh.is_empty() { shelf(mut v,s,true,s.picks.fresh) }
+}
+
+fn shelf(mut v: ui.View<Msg>,s: State,fresh: bool,rows: Vec<TrackRow>) {
+    let label = if fresh { word(s,"Recently added","تازه‌های کتابخانه") } else { word(s,"Listen again","دوباره گوش بده") }
+    v.col(label,ui.Box { w: .Fill,gap: 10.0 }) { v =>
+        v.text("title",label,v.style(tsf(20.0,TEXT,FACE_BOLD)))
+        let cols = if v.width() < 1080.0 { 2u64 } else { 3u64 }
+        for j in 0u64..2 {
+            if j*cols >= rows.len() { break }
+            v.row("line-$j",ui.Box { w: .Fill,gap: 10.0 }) { v =>
+                for i in j*cols..(j+1)*cols {
+                    if i >= rows.len() { break }
+                    let row = rows[i]
+                    v.row("song-$i",ui.Box { w: .Fill,pad: ui.Insets.all(10.0),gap: 10.0,align: .Center,
+                        style: v.style(ui.Style { bg: .Some(ink(CARD)),hover_bg: .Some(ink(HOVER)),radius: 14.0 }) }) { v =>
+                        v.on_click(.Shelf(fresh,i))
+                        tile(mut v,row.id,false,42.0)
+                        v.col("info",ui.Box { w: .Fill,gap: 3.0 }) { v =>
+                            v.text_box("name",lib_label(s,row.title),.Fill,.Hug,v.style(tsf(14.0,TEXT,FACE_MEDIUM)))
+                            v.text_box("artist",lib_label(s,row.artist),.Fill,.Hug,v.style(ts(12.0,DIM)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

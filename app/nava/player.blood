@@ -15,7 +15,6 @@ const REPORT_NS: u64 = 200_000_000
 
 /// The speaker-facing part of the player. Linear because it owns the open file and speaker.
 pub linear struct Deck {
-    eq: sound.Eq = sound.Eq.new()
     visual: bool = false
     prime: PlayerLoad = PlayerLoad {}
     previous: Option<sound.File>
@@ -77,7 +76,6 @@ priv fn Deck.hush(mut d: Deck) needs { sound.Mac } {
     if move prev is .Some(f) { d.put_file(move f) }
     d.began = 0
     d.boundary = 0
-    d.eq.settle()
     if d.speaker is .Some(s) {
         s.pause()
         s.flush()
@@ -161,7 +159,6 @@ priv fn Deck.fill(mut d: Deck, news: std.sync.Channel<News>) needs { sound.Mac }
                         return
                     }
                     d.block.truncate(n * 2)
-                    d.eq.process(mut d.block.items.slice_mut(0,n * 2))
                     if d.visual && d.playing && news.len() < 6 {
                         let ticket = if d.previous is .Some(_) { d.prime.ticket } else { d.ticket }
                         let _ = news.try_send(.Samples { ticket, wave: d.block.clone() })
@@ -204,7 +201,6 @@ priv fn Deck.seek_to(mut d: Deck, ms: u64, news: std.sync.Channel<News>) needs {
 pub fn Deck.take(mut d: Deck, move m: ToPlayer, news: std.sync.Channel<News>) -> bool needs { sound.Mac, std.sys.Clock } {
     match move m {
         .Quit => return false
-        .Curve(curve) => d.eq.set_curve(curve)
         .Visual(on) => { d.visual = on }
         .Prime(load) => if load.ticket == transition_ticket(d.ticket) && d.previous is .None {
             d.prime = load

@@ -32,6 +32,7 @@ pub enum ListEdit { Create, Rename, Delete, Add, Remove(u64), Up(u64), Undo, Red
 struct Snapshot { text: str, index: u64 }
 
 pub struct Lists {
+    pub selected: Vec<u64> = []
     pub offset: u64 = 0
     previous_rows: Vec<TrackRow> = []
     pub book: Book = Book {}
@@ -91,7 +92,7 @@ fn Lists.receive(mut l: Lists, move reply: ListReply) {
                 if l.undo.len() >= 50 { let _ = try l.undo.remove(0) }
                 l.undo.push(prev)
                 l.redo = []
-                if l.action is .Create || l.action is .Rename { l.name = ""; l.rule = "" }
+                if l.action is .Create || l.action is .Rename { l.name = ""; l.rule = ""; l.selected = [] }
             }
         }
     }
@@ -108,7 +109,7 @@ fn State.edit_list(mut s: State, edit: ListEdit) {
     s.lists.change(edit, current)
 }
 
-priv fn Lists.change(mut l: Lists, edit: ListEdit, current: Option<TrackRow>) {
+fn Lists.change(mut l: Lists, edit: ListEdit, current: Option<TrackRow>) {
     if !l.ready || l.busy { return }
     let i = l.index
     let prev = Snapshot { text: std.json.encode(l.book), index: i }
@@ -129,6 +130,9 @@ priv fn Lists.change(mut l: Lists, edit: ListEdit, current: Option<TrackRow>) {
         .Create => {
             l.index = l.book.items.len()
             l.book.items.push(Playlist { name, rule: l.rule.trim().clone() })
+            if l.rule.trim().is_empty() {
+                for id in l.selected { l.book.items[l.index].ids.push(id) }
+            }
         }
         _ => {
             if i >= l.book.items.len() { return }
@@ -254,6 +258,32 @@ test "playlist edits are optimistic and failed undo keeps history and selection"
 priv fn sync_lists(mut s: State, mut c: Catalog) needs { std.sys.Fs } {
     let q = s.lists.request()
     s.hear(.Lists(c.lists(q)))
+}
+
+test "playlist creation saves a multi-selection in click order as one undoable edit" {
+    provide { std.sys.MemFs } {
+        let c = Catalog.memory()?
+        defer c.close()
+        c.add_track("A","Test","Album","a.wav")?
+        c.add_track("B","Test","Album","b.wav")?
+        let s = State {}
+        let cmds = ui.Cmds.new<Msg>()
+        s.go(.Playlists)
+        sync_lists(mut s,mut c)
+        on(mut s,.ChooseTracks,mut cmds)
+        on(mut s,.ChooseRow(2),mut cmds)
+        on(mut s,.SearchQuery("A"),mut cmds)
+        assert s.page is .Playlists
+        on(mut s,.ChooseRow(1),mut cmds)
+        on(mut s,.ListName("Two"),mut cmds)
+        on(mut s,.ListEdit(.Create),mut cmds)
+        sync_lists(mut s,mut c)
+        assert s.lists.rows.len() == 2 && s.lists.rows[0].id == 2
+        assert !s.choosing && s.lists.selected.is_empty()
+        s.edit_list(.Undo)
+        sync_lists(mut s,mut c)
+        assert s.lists.book.items.is_empty()
+    }
 }
 
 test "manual playlist order, queue, undo and redo survive catalog writes" {
